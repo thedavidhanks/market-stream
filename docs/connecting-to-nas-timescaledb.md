@@ -3,8 +3,9 @@
 This file tells a coding agent how to connect market-stream, or an ad-hoc session, to the PostgreSQL + TimescaleDB server that runs on Dave's Synology NAS.
 The deployment itself lives in the sibling repo `../nas-timescaledb/` (path relative to the market-stream folder).
 Its `README.md` is the authoritative operations guide. This file is the short version for market-stream work.
+The sibling repo is not mounted inside the market-stream dev container. An agent in the dev container cannot read it.
 
-Facts in this file were checked on 2026-12-02.
+Facts in this file were checked on 2026-12-02. Sections 4, 5, 6, and 7 were updated on 2026-12-03.
 
 ## 1. Deployment status: check before you rely on it
 
@@ -49,7 +50,7 @@ The passwords live on the NAS in `/volume1/dockerConfigs/timescaledb/secrets/`. 
 
 market-stream reads its database settings from `.env` through python-dotenv. Variables that are already set in the environment win over `.env`, because `load_dotenv()` runs with `override=False`.
 
-As of 2026-12-02, `market-stream/.env` still points at the old server as `postgres` (`MS_DB_URL="192.168.1.46"`, `MS_DB_PORT=5434`, `MS_DB_USER="postgres"`). Ask Dave before you change it.
+As of 2026-12-03, `market-stream/.env` points at the NAS database as `market_stream` on port 5433. It matches the first block below. Ask Dave before you change it.
 
 Use these values to run market-stream on Dave's PC against the NAS database.
 
@@ -104,6 +105,8 @@ with psycopg.connect(host='192.168.1.85', port=5433, dbname='mlmarketdata', user
 
 psycopg reads `PGPASSWORD` from the environment, so the password never appears in the code. The expected first line shows `trading_ro`, a UTC timestamp, and `PostgreSQL 18`.
 
+An agent's shell is a separate process from Dave's VS Code terminal. A `PGPASSWORD` that Dave exports in his terminal is not visible to the agent. Ask Dave to run this test himself, or skip it when test 5.3 already passed.
+
 Option B uses Docker Desktop, which is installed on Dave's PC. It runs psql in a throwaway container and prompts for the password.
 
 ```sh
@@ -124,10 +127,12 @@ print('crypto:', get_crypto_to_track())
 
 The expected output is two tuples of symbols. An empty tuple means the login worked but no active portfolio targets exist yet.
 
+On 2026-12-03 this test returned two empty tuples. Every app table on the NAS database had zero rows, because nobody had copied data over from the old server.
+
 ## 6. Schema facts that change how market-stream behaves
 
-1. `stock_bars` has the constraint `UNIQUE (symbol, "time")`. market-stream's `add_bar_to_stock_bars()` uses a plain `INSERT`. A duplicate bar, which can arrive after a stream reconnect, therefore raises `psycopg.errors.UniqueViolation`. The fix is `INSERT ... ON CONFLICT (symbol, "time") DO UPDATE` plus error handling in the bar handler. `nas-timescaledb/README.md`, "Recommended app changes", item 1, describes it.
-2. The `market_stream` role allows at most 20 connections. market-stream opens a new connection for every bar, and `add_bar_row_to_db()` never closes it explicitly. If the server reports `too many connections for role "market_stream"`, the cause is leaked connections. Item 2 of "Recommended app changes" describes the fix.
+1. `stock_bars` has the constraint `UNIQUE (symbol, "time")`. A duplicate bar can arrive after a stream reconnect. `add_bar_to_stock_bars()` handles it with `INSERT ... ON CONFLICT (symbol, "time") DO UPDATE`, which overwrites the stored bar. `update_bar_row_in_db()` uses the same upsert. Both bar handlers in `main.py` log and drop a bar when its write fails, so one database error does not stop the stream. This fix was made on 2026-12-03 and covers item 1 of "Recommended app changes" in `nas-timescaledb/README.md`.
+2. The `market_stream` role allows at most 20 connections. market-stream opens a new connection for every bar. `add_bar_row_to_db()` and `update_bar_row_in_db()` open it in a `with` block, so psycopg closes it after each bar, even when the write fails. This fix was made on 2026-12-03 and covers item 2 of "Recommended app changes". If the server still reports `too many connections for role "market_stream"`, look for another code path that opens connections without closing them.
 3. The `market_stream` role cannot refresh `stock_bars_5min`. The function `refresh_stock_bars_5min()` in `helpers/database.py` fails with a permission error under this role. A TimescaleDB refresh policy on the server refreshes the aggregate automatically.
 4. `volume` and `size` are `double precision`, and `conditions` is `text[]`. These types match what Alpaca sends.
 5. The connection does not use TLS. The login is protected by `scram-sha-256`, but query traffic crosses the LAN unencrypted.
@@ -142,7 +147,7 @@ The expected output is two tuples of symbols. An empty tuple means the login wor
 | `password authentication failed for user ...` | The password is wrong, or it has a trailing newline or quote. | Ask Dave to re-copy the password from the secrets file. |
 | `permission denied for table ...` | The role lacks that privilege. Section 3 lists what each role may do. | Use the right role. Do not ask for wider grants without Dave's decision. Grants are defined in `nas-timescaledb/init/05-grants.sql`. |
 | `permission denied for database "mlmarketdata"` | The role has no `CONNECT` grant. Only `market_stream`, `ml_trader`, `trading_ro`, and `cagg_refresher` have it. | Use one of the roles in section 3. |
-| `too many connections for role "market_stream"` | Leaked connections. See section 6, item 2. | Ask Dave to run the cleanup query in `nas-timescaledb/README.md`, "Troubleshooting". |
+| `too many connections for role "market_stream"` | Leaked connections. The bar write path closes its connections as of 2026-12-03, so look for another code path. See section 6, item 2. | Ask Dave to run the cleanup query in `nas-timescaledb/README.md`, "Troubleshooting". |
 | `could not translate host name "timescaledb"` | The client is not a container on `trading-net`. | From the PC, use `192.168.1.85:5433`. On the NAS, start the container with `--network trading-net`. |
 
 ## 8. Further reading
@@ -150,7 +155,7 @@ The expected output is two tuples of symbols. An empty tuple means the login wor
 All paths below are in the sibling repo `../nas-timescaledb/`.
 
 1. `README.md`, "Connecting the apps", covers connection settings and running market-stream on `trading-net`.
-2. `README.md`, "Recommended app changes", lists the market-stream fixes which the deployment deliberately left undone.
+2. `README.md`, "Recommended app changes", lists the market-stream fixes which the deployment deliberately left undone. Items 1 and 2 were done in market-stream on 2026-12-03.
 3. `README.md`, "Duplicate bars and the unique constraint", explains the `UniqueViolation` trade-off.
 4. `SCHEMA_CHANGES.md` lists every column type that changed from the original `data/db_create*.sql` scripts.
 5. `init/05-grants.sql` holds the exact privileges for each role.

@@ -64,9 +64,11 @@ To change what the service tracks, change the database rows. `helpers/static_var
 ### Write path
 
 1. `bar_data_handler` calls `add_bar_row_to_db`, which inserts into `stock_bars` with `interval = 1`.
-2. `updatebar_data_handler` calls `update_bar_row_in_db`. That function looks up the row by `(time, symbol, interval)`. It updates the row when it exists and inserts it otherwise.
+2. `updatebar_data_handler` calls `update_bar_row_in_db`, which upserts the bar.
 
-Stock bars and crypto bars both go into the same `stock_bars` table. Each bar opens a new database connection. `add_bar_row_to_db` never closes its connection.
+Stock bars and crypto bars both go into the same `stock_bars` table. Each bar opens a new database connection inside a `with` block, which closes it after the write.
+
+Both functions write through `add_bar_to_stock_bars`, which runs `INSERT ... ON CONFLICT (symbol, "time") DO UPDATE`. A repeated bar therefore overwrites the stored row instead of raising `UniqueViolation`. Both handlers in `main.py` catch and log write errors, so one failed bar does not stop the stream.
 
 `add_bar_row_to_db` accepts either an Alpaca `Bar` or the string form of a bar. `helpers/barConversion.py` parses the string form and calls `eval` on the timestamp. Only the simulated-bar code produces strings.
 

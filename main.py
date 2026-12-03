@@ -150,11 +150,18 @@ def run_wss_client(wss_client: DataStream, client_type="unknown"):
 # Get the OHLCV 1 min bars for the given symbol
 async def bar_data_handler(data):
     logger.info(f'BAR_1MIN: {bar_to_oneline_string(data)}')
-    add_bar_row_to_db(data)
+    try:
+        add_bar_row_to_db(data)
+    except Exception:
+        # Log and drop the bar so one database error does not break the stream.
+        logger.exception(f'bar_data_handler: failed to write bar {bar_to_oneline_string(data)}')
 
 async def updatebar_data_handler(data):
     logger.info(f'UPDATE_BAR: {bar_to_oneline_string(data)}')
-    update_bar_row_in_db(data)
+    try:
+        update_bar_row_in_db(data)
+    except Exception:
+        logger.exception(f'updatebar_data_handler: failed to write bar {bar_to_oneline_string(data)}')
 
 def start_sub(stocks_to_track=None, asset='stock'):
     """

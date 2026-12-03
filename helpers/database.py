@@ -32,10 +32,18 @@ def add_bar_to_stock_bars(data_bar, connection):
     if missing_props:
         raise ValueError(f'All required properties are not present in the data_bar. Missing properties: {missing_props}')
     
-    # Insert the data into the database
+    # Insert the bar, or overwrite the existing bar for the same symbol and minute.
+    # stock_bars has UNIQUE (symbol, "time"). Alpaca can resend a bar after a reconnect,
+    # and updated bars always repeat an existing minute, so a plain INSERT would raise
+    # UniqueViolation.
     with connection.cursor() as cursor:
         query = sql.SQL(
-            "INSERT INTO {table} (time, symbol, open, high, low, close, volume, trade_count, vwap, interval) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+            "INSERT INTO {table} (time, symbol, open, high, low, close, volume, trade_count, vwap, interval) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+            "ON CONFLICT (symbol, \"time\") DO UPDATE SET "
+            "open = EXCLUDED.open, high = EXCLUDED.high, low = EXCLUDED.low, close = EXCLUDED.close, "
+            "volume = EXCLUDED.volume, trade_count = EXCLUDED.trade_count, vwap = EXCLUDED.vwap, "
+            "interval = EXCLUDED.interval"
         ).format(
             table=sql.Identifier('stock_bars')
         )
@@ -201,56 +209,22 @@ def add_bar_row_to_db(data):
         data_bar = data
     else:
         logger.warning(f'Data is not a string or Bar object as expected.  Data type: {type(data)}')
+        return
     logger.debug(data_bar)
 
-    # Connect to the database
-    db_connection = connect_to_db(DB_USER, DB_PWD, DB_URL, DB_NAME, port=DB_PORT)
-
-    # Insert the data into the database
-    add_bar_to_stock_bars(data_bar, db_connection)
+    # The with block closes the connection even if the insert raises.
+    # The market_stream role allows only 20 connections, so a leaked
+    # connection per bar exhausts the limit within minutes.
+    with connect_to_db(DB_USER, DB_PWD, DB_URL, DB_NAME, port=DB_PORT) as db_connection:
+        add_bar_to_stock_bars(data_bar, db_connection)
 
 def update_bar_row_in_db(data: Bar):
     """
-    Connects to the database and if the data with the symbol and timestamp is found, updates the row.
-    If the data is not found, adds the data to the database.
+    Adds the bar to the database, or updates the existing row for the same symbol and timestamp.
 
     INPUTS:
         data: Bar - The data to add or update in the database
     """
-
-    # Connect to the database
-    db_connection = connect_to_db(DB_USER, DB_PWD, DB_URL, DB_NAME, port=DB_PORT)
-
-    try:
-        # Check if the data is in the database
-        with db_connection.cursor() as cursor:
-            query = sql.SQL(
-                "SELECT * FROM {table} WHERE time = %s AND symbol = %s AND interval = %s"
-            ).format(
-                table=sql.Identifier('stock_bars')
-            )
-            cursor.execute(
-                query,
-                (data.timestamp, data.symbol, 1)
-            )
-            row = cursor.fetchone()
-
-        # If the data is found, update the row
-        if row:
-            with db_connection.cursor() as cursor:
-                query = sql.SQL(
-                    "UPDATE {table} SET open = %s, high = %s, low = %s, close = %s, volume = %s, trade_count = %s, vwap = %s WHERE time = %s AND symbol = %s AND interval = %s"
-                ).format(
-                    table=sql.Identifier('stock_bars')
-                )
-                cursor.execute(
-                    query,
-                    (data.open, data.high, data.low, data.close, data.volume, data.trade_count, data.vwap, data.timestamp, data.symbol, 1)
-                )
-            db_connection.commit()
-        # If the data is not found, add the data to the database
-        else:
-            add_bar_to_stock_bars(data, db_connection)
-    finally:
-        # Ensure the connection is closed
-        db_connection.close()
+    # add_bar_to_stock_bars upserts on (symbol, time), so one statement covers both cases.
+    with connect_to_db(DB_USER, DB_PWD, DB_URL, DB_NAME, port=DB_PORT) as db_connection:
+        add_bar_to_stock_bars(data, db_connection)
