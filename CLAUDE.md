@@ -1,0 +1,78 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+market-stream is one service in the larger ML-Trading-System. It subscribes to Alpaca's market-data websockets and writes 1-minute OHLCV bars into a PostgreSQL + TimescaleDB database. It only reads the portfolio and order tables. Other services in the system populate those tables.
+
+## Commands
+
+The project targets Python 3.12. The dev container in `.devcontainer/` installs `requirements.txt`.
+
+```bash
+pip install -r requirements.txt
+python main.py                          # run the streamer (from the repo root)
+python main.py --log-verbosity DEBUG    # file log level: DEBUG/INFO/WARNING/ERROR/CRITICAL
+python helpers/alpaca_cryptos.py        # print Alpaca's current crypto symbols (needs `requests`, not in requirements.txt)
+```
+
+The repository has no test suite, linter, or build step. `test.py` is a scratch script. Running it only opens a database connection through `a_connect_test()`.
+
+The `-v/--verbosity` flag is parsed but has no effect. The console handler is fixed at INFO in `helpers/logger.py`.
+
+## Configuration
+
+Every module calls `load_dotenv()` and reads environment variables at import time. The `.env` file in the repo root must define `MS_ALPACA_API_KEY`, `MS_ALPACA_API_SECRET`, `MS_DB_URL`, `MS_DB_PORT`, `MS_DB_USER`, `MS_DB_PWD`, and `MS_DB_NAME`. `test.py` reads `ALPACA_API_KEY` without the `MS_` prefix, which is inconsistent with the rest of the code.
+
+The logger is created on import and writes to `logs/app_YYYY-MM-DD.log` with a relative path. Run every script from the repo root, or the file handler will fail.
+
+## Database
+
+Read [docs/connecting-to-nas-timescaledb.md](docs/connecting-to-nas-timescaledb.md) before connecting to any database. It holds the host and port for each client location, the roles to use, and Dave's rules. The most important rules are listed below.
+
+1. Never connect as `postgres`.
+2. Use `trading_ro` for read-only work. Use `market_stream` only to run this service or test its write path.
+3. Never write test rows into `stock_bars` or `stock_trades_real_time` without Dave's explicit approval.
+4. Never print, log, or commit passwords or `.env`.
+
+The schema lives in `data/` and must be applied in order: `db_create.sql`, then `db_create2.sql`, then `db_create3.sql`. The first file creates the hypertables and the portfolio and order tables. The second creates the `stock_bars_5min` continuous aggregate. The third adds its index and refresh policy.
+
+## Architecture
+
+`main.py` is the whole runtime. `main()` calls `asyncio.run(sub_bars())`, and `sub_bars()` does the following.
+
+1. It runs `test_socket()` from `helpers/datastream_helper.py` against both the crypto and stock stream URLs. This pre-flight check authenticates and subscribes once, so the program exits early when Alpaca reports "connection limit exceeded".
+2. It builds one `StockDataStream` and one `CryptoDataStream` through `start_sub()`. Both clients subscribe to bars and updated bars.
+3. It gathers four concurrent tasks.
+   - `start_stop_stock_stream` polls every 60 seconds. It starts the stock client inside the trading window and calls `stop_ws()` outside it. The window is weekdays from 04:00 to 20:00 US/Eastern, which covers extended hours.
+   - `update_symbols` re-reads the stock symbol list every `CHECK_FREQUENCY` (300 seconds). It re-subscribes the stock client when the list changes.
+   - The crypto client runs all the time in a thread through `run_wss_client`.
+   - `update_crypto_symbols` does the same refresh as `update_symbols` for crypto.
+
+Alpaca's `DataStream.run()` blocks, so the code always wraps it in `asyncio.to_thread`.
+
+### Where the symbol lists come from
+
+`get_stocks_to_track()` and `get_crypto_to_track()` in `helpers/database.py` build the union of two queries.
+
+1. The first query returns symbols in `stock_targets` that have `weight > 0`, the matching `type` (`'stock'` or `'crypto'`), and an active `portfolio_configs` row.
+2. The second query returns symbols in `orders` whose summed buy quantity exceeds summed sell quantity, filtered by `asset_class` (`'us_equity'` or `'crypto'`).
+
+To change what the service tracks, change the database rows. `helpers/static_vars.py` is unused.
+
+### Write path
+
+1. `bar_data_handler` calls `add_bar_row_to_db`, which inserts into `stock_bars` with `interval = 1`.
+2. `updatebar_data_handler` calls `update_bar_row_in_db`. That function looks up the row by `(time, symbol, interval)`. It updates the row when it exists and inserts it otherwise.
+
+Stock bars and crypto bars both go into the same `stock_bars` table. Each bar opens a new database connection. `add_bar_row_to_db` never closes its connection.
+
+`add_bar_row_to_db` accepts either an Alpaca `Bar` or the string form of a bar. `helpers/barConversion.py` parses the string form and calls `eval` on the timestamp. Only the simulated-bar code produces strings.
+
+## Known dead or duplicated code
+
+1. `start_stream()` in `helpers/datastream_helper.py` duplicates `start_sub()` in `main.py`. `main.py` uses `start_sub()`. Only `test.py` uses `start_stream()`.
+2. `live_stock_stream()`, `simulate_subscribe_bars()`, and `add_trade_row_to_db()` in `main.py` are never called. Trade subscriptions are therefore not active, and nothing writes to `stock_trades_real_time`.
+3. The `TESTING` flag is defined separately in `main.py` and in `helpers/datastream_helper.py`. The sandbox URL that it selects does not work.
+4. `simple-term-menu` in `requirements.txt` is not imported anywhere.

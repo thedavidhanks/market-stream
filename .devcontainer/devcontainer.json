@@ -10,17 +10,60 @@
 		"context": ".."
 	},
 	"runArgs": ["--add-host=host.docker.internal:host-gateway"],
-	// Features to add to the dev container. More info: https://containers.dev/features.
-	// "features": {},
+
+	// Claude Code and gcloud. docs/devcontainer-claude.md explains each mount.
+	// Both volumes have fixed names, so every dev container that uses the same
+	// names shares one gcloud login and one Claude state, and a rebuild keeps them.
+	"mounts": [
+		// gcloud config, shared with Dave's other dev containers. Claude Code on
+		// Vertex AI reads application_default_credentials.json from here.
+		"source=gcloud-config,target=/home/vscode/.config/gcloud,type=volume",
+		// Claude Code state (settings, history, project memory, trusted folders).
+		// It is NOT the Windows ~/.claude, because that folder stores plugin
+		// paths as Windows paths.
+		"source=claude-code-config,target=/home/vscode/.claude,type=volume",
+		// Dave's global Claude instructions from the Windows host, read-only.
+		"source=${localEnv:USERPROFILE}/.claude/CLAUDE.md,target=/home/vscode/.claude/CLAUDE.md,type=bind,readonly",
+		"source=${localEnv:USERPROFILE}/.claude/style-examples.md,target=/home/vscode/.claude/style-examples.md,type=bind,readonly"
+	],
+
+	"features": {
+		// gcloud CLI, so "gcloud auth application-default login" works in here.
+		"ghcr.io/dhoeric/features/google-cloud-cli:1": {}
+	},
+
+	"containerEnv": {
+		// Keep .claude.json inside the volume too, so one mount holds all state.
+		"CLAUDE_CONFIG_DIR": "/home/vscode/.claude",
+		// Vertex AI settings. They come from Windows user environment variables,
+		// so the GCP project ID never lands in this public repo. The values after
+		// the last colon are defaults used when the variable is unset.
+		"CLAUDE_CODE_USE_VERTEX": "${localEnv:CLAUDE_CODE_USE_VERTEX:1}",
+		"ANTHROPIC_VERTEX_PROJECT_ID": "${localEnv:ANTHROPIC_VERTEX_PROJECT_ID}",
+		"CLOUD_ML_REGION": "${localEnv:CLOUD_ML_REGION:global}",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL": "${localEnv:ANTHROPIC_DEFAULT_OPUS_MODEL:claude-opus-5-5}",
+		"ANTHROPIC_DEFAULT_SONNET_MODEL": "${localEnv:ANTHROPIC_DEFAULT_SONNET_MODEL:claude-sonnet-5-5}",
+		"ANTHROPIC_DEFAULT_HAIKU_MODEL": "${localEnv:ANTHROPIC_DEFAULT_HAIKU_MODEL:claude-haiku-4-5@20251001}"
+	},
 
 	// Use 'forwardPorts' to make a list of ports inside the container available locally.
-	"forwardPorts": [5434]
+	"forwardPorts": [5434],
 
 	// Use 'postCreateCommand' to run commands after the container is created.
 	// "postCreateCommand": "pip3 install --user -r requirements.txt",
 
+	// Root owns the workspace folder, but the container runs as vscode. Git
+	// rejects a repository owned by another user as "dubious ownership".
+	// This command marks the workspace as safe on every start. The grep check
+	// prevents duplicate entries in ~/.gitconfig.
+	"postStartCommand": "git config --global --get-all safe.directory | grep -qxF '${containerWorkspaceFolder}' || git config --global --add safe.directory '${containerWorkspaceFolder}'",
+
 	// Configure tool-specific properties.
-	// "customizations": {},
+	"customizations": {
+		"vscode": {
+			"extensions": ["anthropic.claude-code"]
+		}
+	}
 
 	// Uncomment to connect as root instead. More info: https://aka.ms/dev-containers-non-root.
 	// "remoteUser": "root"
