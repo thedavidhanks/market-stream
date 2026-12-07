@@ -1,0 +1,45 @@
+# market-stream on the Synology NAS, next to the timescaledb project.
+#
+# First start and every update (run in the folder that holds this file):
+#   git pull
+#   sudo docker compose up -d --build
+#
+# Requirements on the host:
+#   1. market-stream.env next to this file, mode 600. It holds the MS_* settings.
+#      Write KEY=value lines with no spaces around "=" and no quotes.
+#   2. The trading-net network. The timescaledb project creates it.
+
+name: market-stream
+
+services:
+  market-stream:
+    build: .
+    image: market-stream
+    container_name: market-stream
+    restart: unless-stopped
+
+    # All settings come from this file at run time. The image holds no .env.
+    env_file: market-stream.env
+
+    # helpers/logger.py writes logs/app_YYYY-MM-DD.log relative to /app.
+    volumes:
+      - ./logs:/app/logs
+
+    # On trading-net the database is reachable as timescaledb:5432.
+    networks:
+      - trading-net
+
+    security_opt:
+      - no-new-privileges:true
+
+    # Cap the Docker log at 5 files of 10 MB.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+networks:
+  trading-net:
+    # The timescaledb project owns this network. This project only joins it.
+    external: true

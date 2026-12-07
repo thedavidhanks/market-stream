@@ -45,6 +45,56 @@ Run the program using the following command:
 
 `$ python main.py`
 
+## Run on the NAS with Docker
+
+On the Synology NAS, market-stream runs as a container next to the `timescaledb` project. `compose.yaml` and `Dockerfile` in this folder build and run it. The image copies the checked-out code, so the running version always matches `git log -1` in the clone.
+
+### Requirements
+
+1. The `timescaledb` project runs, and its `trading-net` network exists.
+2. A file named `market-stream.env` sits next to `compose.yaml`, with mode 600 (`chmod 600 market-stream.env`). Git ignores this file. It needs these lines:
+
+```
+MS_DB_URL=timescaledb
+MS_DB_PORT=5432
+MS_DB_NAME=mlmarketdata
+MS_DB_USER=market_stream
+MS_DB_PWD=<market_stream password>
+MS_ALPACA_API_KEY=<your Alpaca key>
+MS_ALPACA_API_SECRET=<your Alpaca secret>
+```
+
+Docker reads this file differently from `python-dotenv`. Do not put spaces around `=`, and do not use quotes. Docker keeps quotes as part of the value.
+
+On `trading-net`, the database is reachable as `timescaledb` on port 5432. The published port 5433 on the NAS address is only for clients outside Docker.
+
+### First start and updates
+
+Run these commands in the clone on the NAS:
+
+```sh
+git pull
+sudo docker compose up -d --build
+```
+
+`git pull` fetches the newest commit. `--build` rebuilds the image from that code, and `up -d` replaces the running container with one from the new image. The log files in `logs/` and the database are not affected.
+
+### Roll back to an earlier commit
+
+```sh
+git log --oneline -5
+git checkout <commit>
+sudo docker compose up -d --build
+```
+
+Run `git checkout main` and the same `up` command to return to the newest version.
+
+### Logs
+
+The application log is in `logs/app_YYYY-MM-DD.log` in the clone. The console output is available with `sudo docker logs market-stream`.
+
+Each rebuild leaves the previous image behind as an untagged `<none>` image. Remove old images with `sudo docker image prune` when you no longer need them.
+
 ## Help info
 To view other arguments a --help argument is available.
 

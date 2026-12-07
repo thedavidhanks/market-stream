@@ -17,7 +17,7 @@ python main.py --log-verbosity DEBUG    # file log level: DEBUG/INFO/WARNING/ERR
 python helpers/alpaca_cryptos.py        # print Alpaca's current crypto symbols (needs `requests`, not in requirements.txt)
 ```
 
-The repository has no test suite, linter, or build step. `test.py` is a scratch script. Running it only opens a database connection through `a_connect_test()`.
+The repository has no test suite or linter. `Dockerfile` and `compose.yaml` build and run the service on the NAS, and README.md ("Run on the NAS with Docker") describes them. `test.py` is a scratch script. Running it only opens a database connection through `a_connect_test()`.
 
 The `-v/--verbosity` flag is parsed but has no effect. The console handler is fixed at INFO in `helpers/logger.py`.
 

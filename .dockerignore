@@ -1,0 +1,26 @@
+# Keep secrets, logs, and development files out of the build context and the image.
+
+# Secrets
+.env
+*.env
+
+# Logs (compose.yaml mounts the host folder instead)
+logs
+
+# Version control and editor or dev-container settings
+.git
+.gitignore
+.dockerignore
+.devcontainer
+.vscode
+.claude
+
+# Python caches
+__pycache__
+**/__pycache__
+*.pyc
+
+# Container files and documentation that the app does not need
+Dockerfile
+compose.yaml
+docs
