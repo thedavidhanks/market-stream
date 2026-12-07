@@ -10,9 +10,11 @@ Facts in this file were checked on 2026-12-02. Sections 4, 5, 6, and 7 were upda
 ## 1. Deployment status: check before you rely on it
 
 1. Dave deployed the database container on 2026-12-01. Steps 1 to 18 of `nas-timescaledb/DEPLOY_CHECKLIST.md` passed.
-2. Step 19 (source-address check), step 21 (reboot test), and step 23 (start market-stream on the NAS) had not been confirmed as of 2026-12-02.
-3. Before you build on the database, ask Dave which checklist steps have passed since then.
-4. The old database at `192.168.1.46:5434` is a different server. Do not confuse it with the NAS database.
+2. Dave reported on 2026-12-03 that steps 19 to 23 are complete. Those steps include the source-address check (19), the reboot test (21), and starting market-stream on the NAS (23).
+3. The server's start time on 2026-12-03 was 16:01 UTC, which matches the reboot test.
+4. The server sees a connection from the dev container on Dave's PC as coming from `172.30.0.1`, which is the Docker bridge gateway. It does not see the PC's LAN address. Docker on the NAS rewrites the source address of LAN clients. As a result, `pg_hba.conf` matches LAN clients through its `172.30.0.0/24` rule, not its `192.168.1.0/24` rule.
+5. All app tables were still empty on 2026-12-03. market-stream therefore had no symbols to track, and no bars had arrived yet.
+6. The old database at `192.168.1.46:5434` is a different server. Do not confuse it with the NAS database.
 
 ## 2. Rules
 
@@ -143,7 +145,7 @@ On 2026-12-03 this test returned two empty tuples. Every app table on the NAS da
 |---|---|---|
 | `connection refused` on port 5432 | You used the default port. DSM's own PostgreSQL holds 5432 on the NAS loopback. | Use port 5433 from the LAN. |
 | Timeout on port 5433 | The PC is not on the home LAN, or a VPN client blocks LAN traffic. Mullvad VPN and Tailscale are installed on Dave's PC. | Ask Dave to confirm he is on the home LAN. Mullvad must have "Local network sharing" enabled. |
-| `pg_hba.conf rejects connection for host "<addr>"` | The client address is outside both allowed subnets (`192.168.1.0/24` and `172.30.0.0/24`). | Report the address to Dave. Do not ask him to widen `pg_hba.conf` without his own decision. |
+| `pg_hba.conf rejects connection for host "<addr>"` | The client address is outside both allowed subnets (`192.168.1.0/24` and `172.30.0.0/24`). LAN clients normally arrive as `172.30.0.1` (see section 1, item 4), so this error is unlikely from the LAN. | Report the address to Dave. Do not ask him to widen `pg_hba.conf` without his own decision. |
 | `password authentication failed for user ...` | The password is wrong, or it has a trailing newline or quote. | Ask Dave to re-copy the password from the secrets file. |
 | `permission denied for table ...` | The role lacks that privilege. Section 3 lists what each role may do. | Use the right role. Do not ask for wider grants without Dave's decision. Grants are defined in `nas-timescaledb/init/05-grants.sql`. |
 | `permission denied for database "mlmarketdata"` | The role has no `CONNECT` grant. Only `market_stream`, `ml_trader`, `trading_ro`, and `cagg_refresher` have it. | Use one of the roles in section 3. |
