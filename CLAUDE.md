@@ -57,7 +57,9 @@ Alpaca's `DataStream.run()` blocks, so the code always wraps it in `asyncio.to_t
 `get_stocks_to_track()` and `get_crypto_to_track()` in `helpers/database.py` both call `_get_symbols_to_track()`. It runs one `UNION` query, `_SYMBOLS_TO_TRACK_QUERY`, which combines two parts.
 
 1. The first query returns symbols in `stock_targets` that have `weight > 0`, the matching `type` (`'stock'` or `'crypto'`), and an active `portfolio_configs` row.
-2. The second query returns symbols in `orders` whose summed buy quantity exceeds summed sell quantity, filtered by `asset_class` (`'us_equity'` or `'crypto'`).
+2. The second query returns symbols in `orders` whose summed filled buy quantity exceeds summed filled sell quantity, filtered by `asset_class` (`'us_equity'` or `'crypto'`). It sums `filled_qty`, not `qty`, and it does not filter on status. A canceled order therefore counts 0, and a partly filled order counts only its filled shares.
+
+The `filled_qty` column is text. The query treats any value that is not a finite number as NULL and ignores it silently. Examples include `''`, `'abc'`, `'NaN'`, and `'Infinity'`. The query also ignores any value whose magnitude is `1e100` or more, because summing such values can overflow `numeric`. The guard uses `pg_input_is_valid`, so the query needs PostgreSQL 16 or newer.
 
 To change what the service tracks, change the database rows. `helpers/static_vars.py` is unused.
 

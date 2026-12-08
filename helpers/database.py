@@ -16,10 +16,18 @@ DB_USER = os.getenv("MS_DB_USER")
 DB_NAME = os.getenv("MS_DB_NAME")
 DB_PORT = os.getenv("MS_DB_PORT")
 
-def connect_to_db(user=DB_USER, password=DB_PWD, url=DB_URL, db_name=DB_NAME, port=DB_PORT):
-    
+def connect_to_db(user=DB_USER, password=DB_PWD, url=DB_URL, db_name=DB_NAME, port=DB_PORT, connect_timeout=10):
+    """
+    Open a psycopg connection to the database.
+
+    connect_timeout is the number of seconds to wait for the server before giving up.
+    Without it, an unreachable database blocks the caller for a long time.
+    """
     # REFERENCE - https://www.psycopg.org/psycopg3/docs/api/connections.html#psycopg.Connection.connect
-    db_connection = connect(host=url, port=port, dbname=db_name, user=user, password=password)
+    db_connection = connect(
+        host=url, port=port, dbname=db_name, user=user, password=password,
+        connect_timeout=connect_timeout,
+    )
 
     return db_connection
 
@@ -97,7 +105,20 @@ def print_stock_bars_5min(connection):
 
 # Symbols to track are the union of two sets.
 # 1. Symbols in stock_targets with weight > 0 in an active portfolio.
-# 2. Symbols in orders whose summed buy qty exceeds summed sell qty (an open position).
+# 2. Symbols in orders whose summed filled buy quantity exceeds summed filled sell
+#    quantity (an open position). The query sums filled_qty, not qty, so a canceled
+#    order counts 0 and a partly filled order counts only its filled shares.
+#    The query does not filter on status.
+# orders.filled_qty is a text column. The inner query turns any value that is not a
+# finite number into NULL, which SUM ignores. Without that guard, a value such as ''
+# or 'abc' would make ::numeric raise and fail the whole lookup.
+# pg_input_is_valid (PostgreSQL 16+) rejects text that numeric cannot parse.
+# The digit check rejects 'NaN' and 'Infinity', which numeric accepts. NaN compares
+# greater than every number, so it would wrongly mark a position open.
+# The nested CASE also drops values whose magnitude is 1e100 or more. Each such value
+# is a valid numeric, but SUM over two of them can overflow and fail the lookup.
+# The cast sits in a nested CASE, not in the AND chain, because Postgres guarantees
+# CASE evaluation order but does not guarantee that AND short-circuits.
 # UNION removes duplicates. The query skips NULL symbols because sorted() cannot compare None with str.
 _SYMBOLS_TO_TRACK_QUERY = """
     SELECT st.symbol
@@ -108,12 +129,24 @@ _SYMBOLS_TO_TRACK_QUERY = """
       AND st.weight > 0
     UNION
     SELECT symbol
-    FROM public.orders
-    WHERE asset_class = %(asset_class)s
-      AND symbol IS NOT NULL
+    FROM (
+        SELECT symbol,
+               side,
+               CASE
+                   WHEN pg_input_is_valid(filled_qty, 'numeric')
+                    AND filled_qty ~ '[0-9]'
+                   THEN CASE
+                            WHEN abs(filled_qty::numeric) < 1e100
+                            THEN filled_qty::numeric
+                        END
+               END AS filled
+        FROM public.orders
+        WHERE asset_class = %(asset_class)s
+          AND symbol IS NOT NULL
+    ) AS o
     GROUP BY symbol
-    HAVING SUM(CASE WHEN side = 'buy'  THEN qty::numeric ELSE 0 END)
-         > SUM(CASE WHEN side = 'sell' THEN qty::numeric ELSE 0 END)
+    HAVING SUM(CASE WHEN side = 'buy'  THEN filled ELSE 0 END)
+         > SUM(CASE WHEN side = 'sell' THEN filled ELSE 0 END)
 """
 
 def _get_symbols_to_track(target_type: str, asset_class: str) -> tuple[str, ...]:
