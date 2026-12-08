@@ -2,6 +2,7 @@
 
 psycopg's connect is replaced with a mock, so no database is contacted.
 """
+
 import inspect
 from unittest.mock import MagicMock
 
@@ -24,7 +25,9 @@ def test_default_connect_timeout_is_10(fake_connect):
 
 
 def test_explicit_connect_timeout_is_passed_through(fake_connect):
-    database.connect_to_db(user="u", password="p", url="h", db_name="d", port="5432", connect_timeout=3)
+    database.connect_to_db(
+        user="u", password="p", url="h", db_name="d", port="5432", connect_timeout=3
+    )
     assert fake_connect.call_args.kwargs["connect_timeout"] == 3
 
 
@@ -43,7 +46,8 @@ def test_old_keyword_call_still_works(fake_connect):
 
 
 def test_call_with_no_arguments_uses_module_defaults(fake_connect):
-    # Defaults are bound at import time from environment variables; only the timeout is checked here.
+    # Defaults are bound at import time from environment variables.
+    # Only the timeout is checked here.
     database.connect_to_db()
     assert fake_connect.call_args.kwargs["connect_timeout"] == 10
     assert not fake_connect.call_args.args

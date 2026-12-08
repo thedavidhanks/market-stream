@@ -1,20 +1,24 @@
 import argparse
 import asyncio
 import datetime
-import pytz
 import os
 import signal
 import sys
 
-from alpaca.data.live import StockDataStream, CryptoDataStream
+import pytz
+from alpaca.data.live import CryptoDataStream, StockDataStream
 from alpaca.data.live.websocket import DataStream
-
 from dotenv import load_dotenv
 
-from helpers.database import add_bar_row_to_db, get_stocks_to_track, update_bar_row_in_db, get_crypto_to_track
-from helpers.stringHelper import bar_to_oneline_string
-from helpers.datastream_helper import test_socket, get_wss_url
+from helpers.database import (
+    add_bar_row_to_db,
+    get_crypto_to_track,
+    get_stocks_to_track,
+    update_bar_row_in_db,
+)
+from helpers.datastream_helper import get_wss_url, test_socket
 from helpers.logger import logger, set_file_log_level
+from helpers.stringHelper import bar_to_oneline_string
 
 load_dotenv()
 
@@ -32,20 +36,26 @@ trade_start_hour = 4
 trade_start_min = 00
 trade_end_hour = 20
 trade_end_min = 00
-est = pytz.timezone('US/Eastern')
+est = pytz.timezone("US/Eastern")
+
 
 def is_trading_hours():
     # True if it is a weekday and the current time is between 9:30 AM and 4:00 PM EST
 
     # Convert the UTC time to Eastern Standard Time
     current_time = datetime.datetime.now(est)
-    start_time = current_time.replace(hour=trade_start_hour, minute=trade_start_min, second=0, microsecond=0)
-    end_time = current_time.replace(hour=trade_end_hour, minute=trade_end_min, second=0, microsecond=0)
+    start_time = current_time.replace(
+        hour=trade_start_hour, minute=trade_start_min, second=0, microsecond=0
+    )
+    end_time = current_time.replace(
+        hour=trade_end_hour, minute=trade_end_min, second=0, microsecond=0
+    )
 
     # It is a weekday and the current time is between 9:30 AM and 4:00 PM EST
     if current_time.weekday() < 5 and start_time <= current_time <= end_time:
         return True
-    return  False
+    return False
+
 
 def run_wss_client(wss_client: DataStream, client_type="unknown"):
     if wss_client is None:
@@ -64,43 +74,48 @@ def run_wss_client(wss_client: DataStream, client_type="unknown"):
     finally:
         logger.info(f"{client_type} stream ended.")
 
+
 # Get the OHLCV 1 min bars for the given symbol
 async def bar_data_handler(data):
-    logger.info(f'BAR_1MIN: {bar_to_oneline_string(data)}')
+    logger.info(f"BAR_1MIN: {bar_to_oneline_string(data)}")
     try:
         add_bar_row_to_db(data)
     except Exception:
         # Log and drop the bar so one database error does not break the stream.
-        logger.exception(f'bar_data_handler: failed to write bar {bar_to_oneline_string(data)}')
+        logger.exception(f"bar_data_handler: failed to write bar {bar_to_oneline_string(data)}")
+
 
 async def updatebar_data_handler(data):
-    logger.info(f'UPDATE_BAR: {bar_to_oneline_string(data)}')
+    logger.info(f"UPDATE_BAR: {bar_to_oneline_string(data)}")
     try:
         update_bar_row_in_db(data)
     except Exception:
-        logger.exception(f'updatebar_data_handler: failed to write bar {bar_to_oneline_string(data)}')
+        logger.exception(
+            f"updatebar_data_handler: failed to write bar {bar_to_oneline_string(data)}"
+        )
 
-def start_sub(stocks_to_track=None, asset='stock'):
+
+def start_sub(stocks_to_track=None, asset="stock"):
     """
     Start the WebSocket client and subscribe to the bars for the symbols to track.
     """
-    stock_url = get_wss_url('stock')
-    crypto_url = get_wss_url('crypto')
-    
-    # if stocks_to_track is None, get the stocks to track from the database.  
+    stock_url = get_wss_url("stock")
+    crypto_url = get_wss_url("crypto")
+
+    # if stocks_to_track is None, get the stocks to track from the database.
     # if asset is crypto, then use get_crypto_to_track() otherwise use get_stocks_to_track()
     if stocks_to_track is None:
-        if asset == 'crypto':
+        if asset == "crypto":
             symbols = get_crypto_to_track()
         else:
             symbols = get_stocks_to_track()
     else:
         symbols = stocks_to_track
-    
+
     try:
-        if asset == 'stock':
+        if asset == "stock":
             wss_client = StockDataStream(API_KEY, API_SECRET, url_override=stock_url)
-        elif asset == 'crypto':
+        elif asset == "crypto":
             wss_client = CryptoDataStream(API_KEY, API_SECRET, url_override=crypto_url)
         else:
             logger.error(f"Unknown asset type: {asset}")
@@ -115,6 +130,7 @@ def start_sub(stocks_to_track=None, asset='stock'):
     wss_client.subscribe_updated_bars(updatebar_data_handler, *symbols)
     return wss_client
 
+
 def update_sub(client, new_symbols, old_symbols):
     # update the subscriptions to the new symbols
     client.unsubscribe_bars(*old_symbols)
@@ -123,6 +139,7 @@ def update_sub(client, new_symbols, old_symbols):
     # update the corrected subscriptions to the new symbols
     client.unsubscribe_updated_bars(*old_symbols)
     client.subscribe_updated_bars(updatebar_data_handler, *new_symbols)
+
 
 async def _refresh_symbols_loop(wss_client, symbols_to_track, lookup, name, kind):
     """
@@ -135,7 +152,7 @@ async def _refresh_symbols_loop(wss_client, symbols_to_track, lookup, name, kind
     current_to_track = symbols_to_track
 
     while True:
-        logger.info(f'{name}: sleeping for {CHECK_FREQUENCY} secs...')
+        logger.info(f"{name}: sleeping for {CHECK_FREQUENCY} secs...")
         await asyncio.sleep(CHECK_FREQUENCY)  # Sleep for 5 minutes
 
         # Check if the symbols to track have changed.
@@ -143,22 +160,31 @@ async def _refresh_symbols_loop(wss_client, symbols_to_track, lookup, name, kind
         try:
             new_to_track = await asyncio.to_thread(lookup)
         except Exception:
-            logger.exception(f'{name}: Failed to read {kind} to track; keeping current list {current_to_track}')
+            logger.exception(
+                f"{name}: Failed to read {kind} to track; keeping current list {current_to_track}"
+            )
             continue
 
         if sorted(current_to_track) != sorted(new_to_track):
-            logger.info(f'{name}: Updating {kind} to track...now tracking {new_to_track}')
+            logger.info(f"{name}: Updating {kind} to track...now tracking {new_to_track}")
             old_symbols = set(current_to_track)
             update_sub(wss_client, new_to_track, old_symbols)
             current_to_track = new_to_track
         else:
-            logger.info(f'{name}: No changes to {kind} to track')
+            logger.info(f"{name}: No changes to {kind} to track")
+
 
 async def update_symbols(wss_client, symbols_to_track=()):
-    await _refresh_symbols_loop(wss_client, symbols_to_track, get_stocks_to_track, 'update_symbols', 'stocks')
+    await _refresh_symbols_loop(
+        wss_client, symbols_to_track, get_stocks_to_track, "update_symbols", "stocks"
+    )
+
 
 async def update_crypto_symbols(wss_client, symbols_to_track=()):
-    await _refresh_symbols_loop(wss_client, symbols_to_track, get_crypto_to_track, 'update_crypto_symbols', 'crypto')
+    await _refresh_symbols_loop(
+        wss_client, symbols_to_track, get_crypto_to_track, "update_crypto_symbols", "crypto"
+    )
+
 
 def start_stream_thread(wss_client: DataStream, client_type: str) -> asyncio.Task:
     """
@@ -167,7 +193,10 @@ def start_stream_thread(wss_client: DataStream, client_type: str) -> asyncio.Tas
     The caller must keep the returned task. The event loop holds only a weak
     reference to it, and stop_stream() needs it to wait for the thread.
     """
-    return asyncio.create_task(asyncio.to_thread(run_wss_client, wss_client, client_type=client_type))
+    return asyncio.create_task(
+        asyncio.to_thread(run_wss_client, wss_client, client_type=client_type)
+    )
+
 
 async def stop_stream(wss_client: DataStream, stream_thread: asyncio.Task, client_type: str):
     """
@@ -180,7 +209,10 @@ async def stop_stream(wss_client: DataStream, stream_thread: asyncio.Task, clien
     await wss_client.stop_ws()
     done, _ = await asyncio.wait({stream_thread}, timeout=STREAM_STOP_TIMEOUT_SEC)
     if not done:
-        logger.warning(f"{client_type} stream did not stop within {STREAM_STOP_TIMEOUT_SEC} seconds")
+        logger.warning(
+            f"{client_type} stream did not stop within {STREAM_STOP_TIMEOUT_SEC} seconds"
+        )
+
 
 async def run_crypto_stream(wss_client: DataStream | None):
     """Run the crypto client until its stream ends or this task is cancelled."""
@@ -195,6 +227,7 @@ async def run_crypto_stream(wss_client: DataStream | None):
     finally:
         if not stream_thread.done():
             await stop_stream(wss_client, stream_thread, "crypto")
+
 
 async def start_stop_stock_stream(wss_client: DataStream | None, exit_off_hours: bool = True):
     if wss_client is None:
@@ -215,22 +248,28 @@ async def start_stop_stock_stream(wss_client: DataStream | None, exit_off_hours:
             else:
                 if stream_thread is not None and not stream_thread.done():
                     str_tmp = "temporarily" if not exit_off_hours else ""
-                    logger.info(f"Trading hours have ended. Closing stock stream connection {str_tmp}...")
+                    logger.info(
+                        f"Trading hours have ended. Closing stock stream connection {str_tmp}..."
+                    )
                     await stop_stream(wss_client, stream_thread, "stock")
                     if exit_off_hours:
                         break
                 else:
-                    logger.info("Currently outside of trading hours. Stock stream connection is closed.")
+                    logger.info(
+                        "Currently outside of trading hours. Stock stream connection is closed."
+                    )
 
             await asyncio.sleep(60)  # Check every minute
     finally:
         if stream_thread is not None and not stream_thread.done():
             await stop_stream(wss_client, stream_thread, "stock")
 
+
 async def sub_bars():
     """
     start 4 tasks:
-    - start_stop_stock_stream: starts and stops a stock tracking client that is connected to alpaca's websocket
+    - start_stop_stock_stream: starts and stops a stock tracking client that is connected to
+      alpaca's websocket
     - update_symbols: updates the symbols to track at a specified interval.
     - run_crypto_stream: runs a crypto tracking client that is connected to alpaca's websocket
     - update_crypto_symbols: updates the crypto symbols to track at a specified interval.
@@ -250,20 +289,20 @@ async def sub_bars():
     crypto_symbols = get_crypto_to_track()
 
     # A check for the connection limit exceeded error
-    crypto_stream_url = get_wss_url('crypto')
-    stock_stream_url = get_wss_url('stock')
+    crypto_stream_url = get_wss_url("crypto")
+    stock_stream_url = get_wss_url("stock")
     connection_available = await test_socket(url=crypto_stream_url)
     if connection_available:
         connection_available = await test_socket(url=stock_stream_url)
     if not connection_available:
         logger.error("No connection available. Exiting sub_bars.")
         return
-    
+
     # A stock data stream client
-    wss_stock_client = start_sub(stocks_to_track=stock_symbols, asset='stock')
+    wss_stock_client = start_sub(stocks_to_track=stock_symbols, asset="stock")
 
     # A crypto data stream client
-    wss_crypto_client = start_sub(stocks_to_track=crypto_symbols, asset='crypto')
+    wss_crypto_client = start_sub(stocks_to_track=crypto_symbols, asset="crypto")
 
     # TaskGroup cancels the other tasks when one fails, unlike gather().
     # A failure surfaces as an ExceptionGroup, which main() logs.
@@ -275,18 +314,35 @@ async def sub_bars():
 
             # crypto data
             tg.create_task(run_crypto_stream(wss_crypto_client))
-            tg.create_task(update_crypto_symbols(wss_crypto_client, symbols_to_track=crypto_symbols))
+            tg.create_task(
+                update_crypto_symbols(wss_crypto_client, symbols_to_track=crypto_symbols)
+            )
     except asyncio.CancelledError:
         logger.info("Shutdown requested. Stream clients are stopped.")
         raise  # Re-raise so asyncio.run() reports the interruption.
 
+
 def main():
     # Create an ArgumentParser object
-    parser = argparse.ArgumentParser(description='Capture the market data in a database.')
-    
+    parser = argparse.ArgumentParser(description="Capture the market data in a database.")
+
     # Add arguments
-    parser.add_argument('-v', '--verbosity', help='Set console output verbosity level. 0 None, 1 Errors, 2 Info, 3 Debug', type=int, default=0)
-    parser.add_argument('--log-verbosity', help='Set log file verbosity level. Options are "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL". Default is "INFO".', type=str, default="INFO")
+    parser.add_argument(
+        "-v",
+        "--verbosity",
+        help="Set console output verbosity level. 0 None, 1 Errors, 2 Info, 3 Debug",
+        type=int,
+        default=0,
+    )
+    parser.add_argument(
+        "--log-verbosity",
+        help=(
+            "Set log file verbosity level. "
+            'Options are "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL". Default is "INFO".'
+        ),
+        type=str,
+        default="INFO",
+    )
 
     # Parse the arguments
     args = parser.parse_args()
@@ -303,5 +359,6 @@ def main():
         logger.exception("Error in main")
         sys.exit(1)
 
-if __name__== "__main__":
+
+if __name__ == "__main__":
     main()

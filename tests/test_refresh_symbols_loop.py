@@ -5,6 +5,7 @@ by main.py, with a fake that returns at once and stops the loop after a fixed
 number of cycles. Every test also runs under a wall-clock timeout, so no test
 can hang. No test opens a database connection or a websocket.
 """
+
 import asyncio
 import faulthandler
 import inspect
@@ -59,7 +60,9 @@ class Harness:
             self.to_thread_calls.append(func)
             return await real_asyncio.to_thread(func, *args, **kwargs)
 
-        proxy = types.SimpleNamespace(**{n: getattr(real_asyncio, n) for n in dir(real_asyncio) if not n.startswith("__")})
+        proxy = types.SimpleNamespace(
+            **{n: getattr(real_asyncio, n) for n in dir(real_asyncio) if not n.startswith("__")}
+        )
         proxy.sleep = fake_sleep
         proxy.to_thread = spy_to_thread
         monkeypatch.setattr(main, "asyncio", proxy)
@@ -105,12 +108,21 @@ def scripted_lookup(results):
 
 
 WRAPPERS = [
-    pytest.param(main.update_symbols, "get_stocks_to_track", "update_symbols", "stocks", id="stocks"),
-    pytest.param(main.update_crypto_symbols, "get_crypto_to_track", "update_crypto_symbols", "crypto", id="crypto"),
+    pytest.param(
+        main.update_symbols, "get_stocks_to_track", "update_symbols", "stocks", id="stocks"
+    ),
+    pytest.param(
+        main.update_crypto_symbols,
+        "get_crypto_to_track",
+        "update_crypto_symbols",
+        "crypto",
+        id="crypto",
+    ),
 ]
 
 
 # Requirement 6: names and signatures.
+
 
 @pytest.mark.parametrize("wrapper, lookup_name, name, kind", WRAPPERS)
 def test_wrapper_signature_is_unchanged(wrapper, lookup_name, name, kind):
@@ -123,8 +135,11 @@ def test_wrapper_signature_is_unchanged(wrapper, lookup_name, name, kind):
 
 # Requirement 1: each wrapper uses its own lookup every CHECK_FREQUENCY seconds.
 
+
 @pytest.mark.parametrize("wrapper, lookup_name, name, kind", WRAPPERS)
-def test_wrapper_calls_its_lookup_each_cycle_after_sleeping(monkeypatch, wrapper, lookup_name, name, kind):
+def test_wrapper_calls_its_lookup_each_cycle_after_sleeping(
+    monkeypatch, wrapper, lookup_name, name, kind
+):
     h = Harness(monkeypatch, cycles=3)
     lookup = scripted_lookup([("A",)] * 3)
     monkeypatch.setattr(main, lookup_name, lookup)
@@ -149,8 +164,11 @@ def test_wrapper_default_symbols_is_empty(monkeypatch, wrapper, lookup_name, nam
 
 # Requirement 2: the lookup runs through asyncio.to_thread in a worker thread.
 
+
 @pytest.mark.parametrize("wrapper, lookup_name, name, kind", WRAPPERS)
-def test_lookup_runs_through_to_thread_off_the_loop_thread(monkeypatch, wrapper, lookup_name, name, kind):
+def test_lookup_runs_through_to_thread_off_the_loop_thread(
+    monkeypatch, wrapper, lookup_name, name, kind
+):
     h = Harness(monkeypatch, cycles=2)
     lookup = scripted_lookup([("A",), ("A",)])
     monkeypatch.setattr(main, lookup_name, lookup)
@@ -190,14 +208,18 @@ def test_slow_lookup_does_not_block_event_loop(monkeypatch):
 
 # Requirement 5: change detection and update_sub arguments.
 
+
 @pytest.mark.parametrize("wrapper, lookup_name, name, kind", WRAPPERS)
-def test_changed_list_calls_update_sub_and_is_adopted(monkeypatch, wrapper, lookup_name, name, kind):
+def test_changed_list_calls_update_sub_and_is_adopted(
+    monkeypatch, wrapper, lookup_name, name, kind
+):
     h = Harness(monkeypatch, cycles=3)
     monkeypatch.setattr(main, lookup_name, scripted_lookup([("A", "B"), ("A", "C"), ("C", "A")]))
 
     h.run(wrapper("client", ("A",)))
 
-    # Cycle 1: A -> A,B. Cycle 2: A,B -> A,C (old set is the adopted list). Cycle 3: same set, reordered.
+    # Cycle 1: A -> A,B. Cycle 2: A,B -> A,C (old set is the adopted list).
+    # Cycle 3: same set, reordered.
     assert h.update_sub_calls == [
         ("client", ("A", "B"), {"A"}),
         ("client", ("A", "C"), {"A", "B"}),
@@ -225,14 +247,17 @@ def test_list_shrinking_to_empty_unsubscribes_old_symbols(monkeypatch):
 
 # Requirement 3: ordinary exceptions are logged, the list is kept, the loop continues.
 
+
 @pytest.mark.parametrize("wrapper, lookup_name, name, kind", WRAPPERS)
 def test_failure_keeps_list_and_loop_continues(monkeypatch, wrapper, lookup_name, name, kind):
     h = Harness(monkeypatch, cycles=3)
-    lookup = scripted_lookup([
-        psycopg.OperationalError("connection refused"),
-        RuntimeError("boom"),
-        ("A",),
-    ])
+    lookup = scripted_lookup(
+        [
+            psycopg.OperationalError("connection refused"),
+            RuntimeError("boom"),
+            ("A",),
+        ]
+    )
     monkeypatch.setattr(main, lookup_name, lookup)
 
     h.run(wrapper("client", ("A",)))
@@ -246,14 +271,18 @@ def test_failure_keeps_list_and_loop_continues(monkeypatch, wrapper, lookup_name
 
 
 @pytest.mark.parametrize("wrapper, lookup_name, name, kind", WRAPPERS)
-def test_failure_then_change_compares_against_kept_list(monkeypatch, wrapper, lookup_name, name, kind):
+def test_failure_then_change_compares_against_kept_list(
+    monkeypatch, wrapper, lookup_name, name, kind
+):
     h = Harness(monkeypatch, cycles=4)
-    lookup = scripted_lookup([
-        ("A", "B"),
-        psycopg.OperationalError("db down"),
-        ("A", "B"),
-        ("B",),
-    ])
+    lookup = scripted_lookup(
+        [
+            ("A", "B"),
+            psycopg.OperationalError("db down"),
+            ("A", "B"),
+            ("B",),
+        ]
+    )
     monkeypatch.setattr(main, lookup_name, lookup)
 
     h.run(wrapper("client", ("A",)))
@@ -266,7 +295,9 @@ def test_failure_then_change_compares_against_kept_list(monkeypatch, wrapper, lo
 
 def test_failure_uses_logger_exception_with_traceback(monkeypatch):
     h = Harness(monkeypatch, cycles=1)
-    monkeypatch.setattr(main, "get_stocks_to_track", scripted_lookup([psycopg.OperationalError("x")]))
+    monkeypatch.setattr(
+        main, "get_stocks_to_track", scripted_lookup([psycopg.OperationalError("x")])
+    )
 
     h.run(main.update_symbols("client", ("A",)))
 
@@ -288,6 +319,7 @@ def test_repeated_failures_do_not_exit_loop(monkeypatch):
 
 
 # Requirement 4: CancelledError propagates.
+
 
 @pytest.mark.parametrize("wrapper, lookup_name, name, kind", WRAPPERS)
 def test_cancel_during_sleep_propagates(monkeypatch, wrapper, lookup_name, name, kind):
@@ -358,6 +390,7 @@ def test_cancelled_error_raised_by_lookup_propagates(monkeypatch):
 
 
 # Requirement 7: log messages stay recognizable.
+
 
 @pytest.mark.parametrize("wrapper, lookup_name, name, kind", WRAPPERS)
 def test_log_messages(monkeypatch, wrapper, lookup_name, name, kind):

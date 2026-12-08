@@ -1,3 +1,1 @@
-FILE_PATHS = {
-    'LOG_DIR': 'logs/'
-}
+FILE_PATHS = {"LOG_DIR": "logs/"}

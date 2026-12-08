@@ -7,6 +7,7 @@ source tables, inserts rows, and runs the real query.
 The tables below copy the column types of data/db_create.sql for the columns
 the query reads. The file itself cannot be applied because it needs TimescaleDB.
 """
+
 import psycopg
 import pytest
 
@@ -50,30 +51,45 @@ def pg_uri(tmp_path_factory):
 def db(pg_uri, monkeypatch):
     """Give each test empty tables, and point connect_to_db at the local server."""
     with psycopg.connect(pg_uri, autocommit=True) as conn:
-        conn.execute("DROP TABLE IF EXISTS public.orders, public.stock_targets, public.portfolio_configs")
+        conn.execute(
+            "DROP TABLE IF EXISTS public.orders, public.stock_targets, public.portfolio_configs"
+        )
         conn.execute(SCHEMA)
         monkeypatch.setattr(database, "connect_to_db", lambda *a, **kw: psycopg.connect(pg_uri))
 
         class Db:
             def portfolio(self, active=True):
                 return conn.execute(
-                    "INSERT INTO portfolio_configs (name, active) VALUES ('p', %s) RETURNING id", (active,)
+                    "INSERT INTO portfolio_configs (name, active) VALUES ('p', %s) RETURNING id",
+                    (active,),
                 ).fetchone()[0]
 
             def target(self, portfolio_id, symbol, weight=0.1, type="stock"):
                 conn.execute(
-                    "INSERT INTO stock_targets (portfolio_id, symbol, weight, type) VALUES (%s, %s, %s, %s)",
+                    "INSERT INTO stock_targets (portfolio_id, symbol, weight, type) "
+                    "VALUES (%s, %s, %s, %s)",
                     (portfolio_id, symbol, weight, type),
                 )
 
-            def order(self, symbol, side, qty, asset_class="us_equity", status="filled", filled_qty=None):
+            def order(
+                self, symbol, side, qty, asset_class="us_equity", status="filled", filled_qty=None
+            ):
                 conn.execute(
                     "INSERT INTO orders (symbol, side, qty, asset_class, status, filled_qty) "
                     "VALUES (%s, %s, %s, %s, %s, %s)",
-                    (symbol, side, qty, asset_class, status, filled_qty if filled_qty is not None else qty),
+                    (
+                        symbol,
+                        side,
+                        qty,
+                        asset_class,
+                        status,
+                        filled_qty if filled_qty is not None else qty,
+                    ),
                 )
 
-            def order_raw(self, symbol, side, filled_qty, qty="10", asset_class="us_equity", status="filled"):
+            def order_raw(
+                self, symbol, side, filled_qty, qty="10", asset_class="us_equity", status="filled"
+            ):
                 """Insert an order with filled_qty exactly as given, including None."""
                 conn.execute(
                     "INSERT INTO orders (symbol, side, qty, asset_class, status, filled_qty) "
@@ -85,6 +101,7 @@ def db(pg_uri, monkeypatch):
 
 
 # ---- Rows from stock_targets ----
+
 
 def test_empty_tables_return_empty_tuple(db):
     assert database.get_stocks_to_track() == ()
@@ -124,6 +141,7 @@ def test_symbol_in_two_active_portfolios_appears_once(db):
 
 
 # ---- Rows from orders ----
+
 
 def test_open_position_is_tracked(db):
     db.order("MSFT", "buy", "10")
@@ -172,6 +190,7 @@ def test_canceled_order_with_zero_fill_is_ignored(db):
 
 # ---- Both sources together ----
 
+
 def test_union_of_targets_and_orders_is_sorted_and_unique(db):
     pid = db.portfolio()
     db.target(pid, "TSLA")
@@ -182,6 +201,7 @@ def test_union_of_targets_and_orders_is_sorted_and_unique(db):
 
 
 # ---- filled_qty, not qty ----
+
 
 def test_query_sums_filled_qty_not_qty_open(db):
     # By qty the position is closed (10 - 10). By filled_qty it is open (10 - 4).
@@ -219,12 +239,44 @@ def test_null_filled_qty_is_ignored_even_when_qty_is_set(db):
 # ---- filled_qty values that are not finite numbers ----
 
 NOT_FINITE = [
-    "", " ", "   ", "\t\n", "abc", "null", "None", "N/A", "-", ".", "e", "1e", "5abc", "1,000", "1.5.2",
-    "\u00a05", "\uff15",
-    "NaN", "nan", "NAN", " NaN ", "+NaN", "-NaN",
-    "Infinity", "infinity", "INFINITY", "inf", "Inf", "+inf", "-inf", "+Infinity", "-Infinity",
-    "-INFINITY", " infinity ",
-    "1e1000000", "-1e1000000", "1e-1000000", "9" * 140000,
+    "",
+    " ",
+    "   ",
+    "\t\n",
+    "abc",
+    "null",
+    "None",
+    "N/A",
+    "-",
+    ".",
+    "e",
+    "1e",
+    "5abc",
+    "1,000",
+    "1.5.2",
+    "\u00a05",
+    "\uff15",
+    "NaN",
+    "nan",
+    "NAN",
+    " NaN ",
+    "+NaN",
+    "-NaN",
+    "Infinity",
+    "infinity",
+    "INFINITY",
+    "inf",
+    "Inf",
+    "+inf",
+    "-inf",
+    "+Infinity",
+    "-Infinity",
+    "-INFINITY",
+    " infinity ",
+    "1e1000000",
+    "-1e1000000",
+    "1e-1000000",
+    "9" * 140000,
 ]
 
 
@@ -326,6 +378,7 @@ def test_tiny_fraction_is_counted(db):
 
 
 # ---- Sorting, uniqueness, and NULL symbols still hold ----
+
 
 def test_orders_result_is_sorted_unique_and_skips_null_symbols(db):
     db.order_raw(None, "buy", "5")

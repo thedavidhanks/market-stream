@@ -5,6 +5,7 @@ code around the SQL: the parameters sent, the deduplication, the sort, the
 return type, and the connection handling. The SQL itself is tested in
 test_symbols_to_track_sql.py.
 """
+
 from unittest.mock import MagicMock
 
 import pytest

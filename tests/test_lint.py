@@ -3,6 +3,7 @@
 Both checks shell out to ruff as a subprocess instead of importing it, so the
 failure output looks exactly like what a developer sees on the command line.
 """
+
 import subprocess
 import sys
 from pathlib import Path

@@ -1,8 +1,8 @@
 import os
-from psycopg import sql, connect
-from dotenv import load_dotenv
 
 from alpaca.data.models.bars import Bar
+from dotenv import load_dotenv
+from psycopg import connect, sql
 
 from helpers.logger import logger
 
@@ -15,7 +15,10 @@ DB_USER = os.getenv("MS_DB_USER")
 DB_NAME = os.getenv("MS_DB_NAME")
 DB_PORT = os.getenv("MS_DB_PORT")
 
-def connect_to_db(user=DB_USER, password=DB_PWD, url=DB_URL, db_name=DB_NAME, port=DB_PORT, connect_timeout=10):
+
+def connect_to_db(
+    user=DB_USER, password=DB_PWD, url=DB_URL, db_name=DB_NAME, port=DB_PORT, connect_timeout=10
+):
     """
     Open a psycopg connection to the database.
 
@@ -24,42 +27,72 @@ def connect_to_db(user=DB_USER, password=DB_PWD, url=DB_URL, db_name=DB_NAME, po
     """
     # REFERENCE - https://www.psycopg.org/psycopg3/docs/api/connections.html#psycopg.Connection.connect
     db_connection = connect(
-        host=url, port=port, dbname=db_name, user=user, password=password,
+        host=url,
+        port=port,
+        dbname=db_name,
+        user=user,
+        password=password,
         connect_timeout=connect_timeout,
     )
 
     return db_connection
 
+
 def add_bar_to_stock_bars(data_bar, connection):
-    required_props = ['timestamp', 'symbol', 'open', 'high', 'low', 'close', 'volume', 'trade_count', 'vwap']
-    
+    required_props = [
+        "timestamp",
+        "symbol",
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "trade_count",
+        "vwap",
+    ]
+
     # Check if all required properties are present in the data_bar
     missing_props = [prop for prop in required_props if not hasattr(data_bar, prop)]
-    
+
     if missing_props:
-        raise ValueError(f'All required properties are not present in the data_bar. Missing properties: {missing_props}')
-    
+        raise ValueError(
+            "All required properties are not present in the data_bar. "
+            f"Missing properties: {missing_props}"
+        )
+
     # Insert the bar, or overwrite the existing bar for the same symbol and minute.
     # stock_bars has UNIQUE (symbol, "time"). Alpaca can resend a bar after a reconnect,
     # and updated bars always repeat an existing minute, so a plain INSERT would raise
     # UniqueViolation.
     with connection.cursor() as cursor:
         query = sql.SQL(
-            "INSERT INTO {table} (time, symbol, open, high, low, close, volume, trade_count, vwap, interval) "
+            "INSERT INTO {table} "
+            "(time, symbol, open, high, low, close, volume, trade_count, vwap, interval) "
             "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
-            "ON CONFLICT (symbol, \"time\") DO UPDATE SET "
-            "open = EXCLUDED.open, high = EXCLUDED.high, low = EXCLUDED.low, close = EXCLUDED.close, "
+            'ON CONFLICT (symbol, "time") DO UPDATE SET '
+            "open = EXCLUDED.open, high = EXCLUDED.high, low = EXCLUDED.low, "
+            "close = EXCLUDED.close, "
             "volume = EXCLUDED.volume, trade_count = EXCLUDED.trade_count, vwap = EXCLUDED.vwap, "
             "interval = EXCLUDED.interval"
-        ).format(
-            table=sql.Identifier('stock_bars')
-        )
+        ).format(table=sql.Identifier("stock_bars"))
         cursor.execute(
             query,
-            (data_bar.timestamp, data_bar.symbol, data_bar.open, data_bar.high, data_bar.low, data_bar.close, data_bar.volume, data_bar.trade_count, data_bar.vwap, 1)
+            (
+                data_bar.timestamp,
+                data_bar.symbol,
+                data_bar.open,
+                data_bar.high,
+                data_bar.low,
+                data_bar.close,
+                data_bar.volume,
+                data_bar.trade_count,
+                data_bar.vwap,
+                1,
+            ),
         )
 
     connection.commit()
+
 
 # Symbols to track are the union of two sets.
 # 1. Symbols in stock_targets with weight > 0 in an active portfolio.
@@ -77,7 +110,8 @@ def add_bar_to_stock_bars(data_bar, connection):
 # is a valid numeric, but SUM over two of them can overflow and fail the lookup.
 # The cast sits in a nested CASE, not in the AND chain, because Postgres guarantees
 # CASE evaluation order but does not guarantee that AND short-circuits.
-# UNION removes duplicates. The query skips NULL symbols because sorted() cannot compare None with str.
+# UNION removes duplicates.
+# The query skips NULL symbols because sorted() cannot compare None with str.
 _SYMBOLS_TO_TRACK_QUERY = """
     SELECT st.symbol
     FROM public.portfolio_configs pc
@@ -107,6 +141,7 @@ _SYMBOLS_TO_TRACK_QUERY = """
          > SUM(CASE WHEN side = 'sell' THEN filled ELSE 0 END)
 """
 
+
 def _get_symbols_to_track(target_type: str, asset_class: str) -> tuple[str, ...]:
     """
     Return the symbols to track as an alphabetically sorted tuple.
@@ -124,18 +159,22 @@ def _get_symbols_to_track(target_type: str, asset_class: str) -> tuple[str, ...]
     # Sort in Python, not in SQL, so the order does not depend on the database collation.
     return tuple(sorted({row[0] for row in rows}))
 
+
 def get_stocks_to_track() -> tuple[str, ...]:
     """Return the sorted tuple of stock symbols to track. See _SYMBOLS_TO_TRACK_QUERY."""
     return _get_symbols_to_track(target_type="stock", asset_class="us_equity")
+
 
 def get_crypto_to_track() -> tuple[str, ...]:
     """Return the sorted tuple of crypto symbols to track. See _SYMBOLS_TO_TRACK_QUERY."""
     return _get_symbols_to_track(target_type="crypto", asset_class="crypto")
 
+
 def add_bar_row_to_db(data: Bar):
     """
     Connect to the database.
-    Add the Bar's timestamp, symbol, open, high, low, close, volume, trade_count, vwap to the table, stock_bars
+    Add the Bar's timestamp, symbol, open, high, low, close, volume, trade_count, vwap
+    to the table, stock_bars
         as time, symbol, open, high, low, close, volume, trade_count, vwap
 
     INPUTS:
@@ -148,6 +187,7 @@ def add_bar_row_to_db(data: Bar):
     # connection per bar exhausts the limit within minutes.
     with connect_to_db(DB_USER, DB_PWD, DB_URL, DB_NAME, port=DB_PORT) as db_connection:
         add_bar_to_stock_bars(data, db_connection)
+
 
 def update_bar_row_in_db(data: Bar):
     """

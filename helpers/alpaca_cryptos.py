@@ -1,4 +1,3 @@
-
 """
 Utilize the following curl command and download all of alpaca crypto data.
 
@@ -9,28 +8,28 @@ curl --request GET 'https://api.alpaca.markets/v2/assets?asset_class=crypto' \
 return a dictionary of the data
 """
 
-import requests
 import os
+
+import requests
 from dotenv import load_dotenv
 
 load_dotenv()
 
+
 def get_crypto_data():
-    url = 'https://paper-api.alpaca.markets/v2/assets?asset_class=crypto'
+    url = "https://paper-api.alpaca.markets/v2/assets?asset_class=crypto"
     # Alpaca API key ID and secret
     API_KEY = os.getenv("MS_ALPACA_API_KEY")
     API_SECRET = os.getenv("MS_ALPACA_API_SECRET")
 
-    headers = {
-        'Apca-Api-Key-Id': API_KEY,
-        'Apca-Api-Secret-Key': API_SECRET
-    }
+    headers = {"Apca-Api-Key-Id": API_KEY, "Apca-Api-Secret-Key": API_SECRET}
 
     response = requests.get(url, headers=headers)
     data = response.json()
-    if 'message' in data:
-        raise Exception(data['message'])
+    if "message" in data:
+        raise Exception(data["message"])
     return data
+
 
 def get_crypto_symbols():
     try:
@@ -38,8 +37,9 @@ def get_crypto_symbols():
     except Exception as e:
         print(f"Error fetching crypto data: {e}")
         return None
-    symbols = [crypto['symbol'] for crypto in data]
+    symbols = [crypto["symbol"] for crypto in data]
     return symbols
+
 
 def get_crypto_symbols_and_names():
     data = get_crypto_data()
@@ -48,9 +48,9 @@ def get_crypto_symbols_and_names():
     except Exception as e:
         print(f"Error fetching crypto data: {e}")
         return None
-    symbols_and_names = {crypto['symbol']:crypto['name'] for crypto in data}
+    symbols_and_names = {crypto["symbol"]: crypto["name"] for crypto in data}
     return symbols_and_names
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     print(get_crypto_symbols())
