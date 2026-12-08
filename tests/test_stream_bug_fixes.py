@@ -197,6 +197,43 @@ def test_update_sub_cancelled_error_propagates(monkeypatch):
     assert h.error_messages() == []
 
 
+def test_cancel_during_update_sub_wait_propagates(monkeypatch):
+    """An external cancel() while update_sub() is running must not be logged as a
+    failure. This is the SIGTERM case: the service is mid-resubscription when
+    shutdown is requested, as opposed to update_sub() itself raising CancelledError.
+    """
+    h = Harness(monkeypatch, cycles=3)
+    monkeypatch.setattr(main, "get_stocks_to_track", scripted_lookup([("B",)]))
+    started = threading.Event()
+    release = threading.Event()
+
+    def blocking_update_sub(client, new, old):
+        started.set()
+        release.wait(TIMEOUT_SEC)
+
+    monkeypatch.setattr(main, "update_sub", blocking_update_sub)
+
+    async def scenario():
+        task = asyncio.ensure_future(main.update_symbols("client", ("A",)))
+        loop = asyncio.get_running_loop()
+        assert await loop.run_in_executor(None, started.wait, TIMEOUT_SEC)
+        task.cancel()
+        # asyncio.wait does not cancel or block forever if the code swallows the cancel.
+        await asyncio.wait({task}, timeout=1)
+        outcome = task.cancelled()
+        release.set()  # let the orphaned thread finish so it does not outlive the test
+        if not outcome:
+            await asyncio.wait({task}, timeout=TIMEOUT_SEC)
+        return outcome
+
+    try:
+        cancelled = run(scenario())
+    except TimeoutError:
+        cancelled = False
+    assert cancelled, "task kept running after cancel(); CancelledError was swallowed"
+    assert h.error_messages() == []
+
+
 def test_update_sub_skips_symbols_already_unsubscribed():
     """A retry after a partial failure must not raise KeyError inside the SDK."""
     client = CryptoDataStream("key", "secret")
@@ -326,6 +363,27 @@ def test_crypto_stream_waits_for_symbols_before_starting(monkeypatch):
 
     run(scenario())
     assert calls == ["crypto"]
+
+
+def test_crypto_stream_cancel_while_waiting_for_symbols_does_not_start_thread(monkeypatch):
+    """SIGTERM before any crypto symbol is tracked must not start a stream thread
+    and must not raise RuntimeError, since no thread ever ran to completion.
+    """
+    monkeypatch.setattr(main, "SYMBOL_WAIT_SEC", 0.01)
+    calls = []
+    monkeypatch.setattr(main, "run_wss_client", lambda c, client_type: calls.append(client_type))
+    client = crypto_client()
+
+    async def scenario():
+        task = asyncio.ensure_future(main.run_crypto_stream(client))
+        await asyncio.sleep(0.1)  # several wait cycles pass without a thread
+        assert not task.done()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    run(scenario())
+    assert calls == []
 
 
 def test_crypto_stream_starts_once_refresh_loop_finds_symbols(monkeypatch):
