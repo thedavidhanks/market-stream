@@ -6,3 +6,6 @@ __pycache__/*.pyc
 # The NAS env file for compose.yaml. It holds passwords and API keys.
 market-stream.env
 *.env
+
+.pytest_cache/
+tests/__pycache__/

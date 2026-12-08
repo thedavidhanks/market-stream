@@ -95,102 +95,51 @@ def print_stock_bars_5min(connection):
         for row in rows:
             print(row)
 
-def get_stocks_to_track():
-    """
-    Returns a list of symbols of the stocks to track
-    
-    active_symbols_set is a set of symbols that include all of the following:
-    - those that are in the stock_targets table where the weight is greater than 0 and they portfolio_id is active.
-    - those are are in orders table where the status is open.
-    - those that have qty greater than 0 in the orders table for the portfolio_id that is active.
-    TODO: Only the top condition is implemented for now.  Add in the other conditions.
-    """
+# Symbols to track are the union of two sets.
+# 1. Symbols in stock_targets with weight > 0 in an active portfolio.
+# 2. Symbols in orders whose summed buy qty exceeds summed sell qty (an open position).
+# UNION removes duplicates. The query skips NULL symbols because sorted() cannot compare None with str.
+_SYMBOLS_TO_TRACK_QUERY = """
+    SELECT st.symbol
+    FROM public.portfolio_configs pc
+    JOIN public.stock_targets st ON pc.id = st.portfolio_id
+    WHERE pc.active = TRUE
+      AND st.type = %(target_type)s
+      AND st.weight > 0
+    UNION
+    SELECT symbol
+    FROM public.orders
+    WHERE asset_class = %(asset_class)s
+      AND symbol IS NOT NULL
+    GROUP BY symbol
+    HAVING SUM(CASE WHEN side = 'buy'  THEN qty::numeric ELSE 0 END)
+         > SUM(CASE WHEN side = 'sell' THEN qty::numeric ELSE 0 END)
+"""
 
+def _get_symbols_to_track(target_type: str, asset_class: str) -> tuple[str, ...]:
+    """
+    Return the symbols to track as an alphabetically sorted tuple.
+
+    INPUTS:
+        target_type: str - The stock_targets.type value, 'stock' or 'crypto'.
+        asset_class: str - The orders.asset_class value, 'us_equity' or 'crypto'.
+    """
     with connect_to_db(DB_USER, DB_PWD, DB_URL, DB_NAME, port=DB_PORT) as connection:
-        # Query the DB for the active portfolios and get the symbols that are in the stock_targets table.
-        query1 = """
-        SELECT DISTINCT
-            st.symbol
-        FROM 
-            public.portfolio_configs pc
-        JOIN 
-            public.stock_targets st
-        ON 
-            pc.id = st.portfolio_id
-        WHERE 
-            pc.active = TRUE
-            AND st.type = 'stock'
-            AND st.weight > 0;
-        """
-        results_list1 = connection.execute(query1).fetchall()
+        rows = connection.execute(
+            _SYMBOLS_TO_TRACK_QUERY,
+            {"target_type": target_type, "asset_class": asset_class},
+        ).fetchall()
 
-        # Query the DB for stocks that have not been sold.
-        query2 = """
-        SELECT symbol
-        FROM public.orders
-        WHERE asset_class = 'us_equity'
-        GROUP BY symbol
-        HAVING SUM(CASE WHEN side = 'buy' THEN qty::numeric ELSE 0 END) - 
-               SUM(CASE WHEN side = 'sell' THEN qty::numeric ELSE 0 END) > 0;
-        """
-        results_list2 = connection.execute(query2).fetchall()
+    # Sort in Python, not in SQL, so the order does not depend on the database collation.
+    return tuple(sorted({row[0] for row in rows}))
 
-        # Use a set to avoid duplicates
-        active_symbols_set = set(result[0] for result in results_list1)
-        active_symbols_set.update(result[0] for result in results_list2)
+def get_stocks_to_track() -> tuple[str, ...]:
+    """Return the sorted tuple of stock symbols to track. See _SYMBOLS_TO_TRACK_QUERY."""
+    return _get_symbols_to_track(target_type="stock", asset_class="us_equity")
 
-        # sort the set alphabetically
-        active_symbols_set = sorted(active_symbols_set)
-
-    return tuple(active_symbols_set)
-
-def get_crypto_to_track():
-    """
-    Returns a list of symbols of the crypto to track
-    
-    active_symbols_set is a set of symbols that include all of the following:
-    - those that are in the stock_targets table where the weight is greater than 0, type is 'crypto', and they portfolio_id is active.
-    - those are are in orders table where the status is open.
-    - those that have qty greater than 0 in the orders table for the portfolio_id that is active.
-    """
-    
-    with connect_to_db(DB_USER, DB_PWD, DB_URL, DB_NAME, port=DB_PORT) as connection:
-        # Query the DB for the active portfolios and get the symbols that are in the stock_targets table.
-        query1 = """
-        SELECT DISTINCT
-            st.symbol
-        FROM 
-            public.portfolio_configs pc
-        JOIN 
-            public.stock_targets st
-        ON 
-            pc.id = st.portfolio_id
-        WHERE 
-            pc.active = TRUE
-            AND st.type = 'crypto'
-            AND st.weight > 0;
-        """
-        results_list1 = connection.execute(query1).fetchall()
-
-        # Query the DB for stocks that have not been sold.
-        query2 = """
-        SELECT symbol
-        FROM public.orders
-        WHERE asset_class = 'crypto'
-        GROUP BY symbol
-        HAVING SUM(CASE WHEN side = 'buy' THEN qty::numeric ELSE 0 END) - 
-               SUM(CASE WHEN side = 'sell' THEN qty::numeric ELSE 0 END) > 0;
-        """
-        results_list2 = connection.execute(query2).fetchall()
-
-        # Use a set to avoid duplicates
-        active_symbols_set = set(result[0] for result in results_list1)
-        active_symbols_set.update(result[0] for result in results_list2)
-
-        # sort the set alphabetically
-        active_symbols_set = sorted(active_symbols_set)
-
-    return tuple(active_symbols_set)
+def get_crypto_to_track() -> tuple[str, ...]:
+    """Return the sorted tuple of crypto symbols to track. See _SYMBOLS_TO_TRACK_QUERY."""
+    return _get_symbols_to_track(target_type="crypto", asset_class="crypto")
 
 def add_bar_row_to_db(data):
     """

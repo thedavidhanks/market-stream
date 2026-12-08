@@ -18,6 +18,14 @@ services:
     container_name: market-stream
     restart: unless-stopped
 
+    # Run a small init process as PID 1 so that signals reach Python. Linux
+    # ignores SIGTERM sent to PID 1 when that process has no handler for it.
+    init: true
+
+    # main.py waits up to 10 seconds for each websocket thread to stop after
+    # SIGTERM. Docker sends SIGKILL when this grace period runs out.
+    stop_grace_period: 20s
+
     # All settings come from this file at run time. The image holds no .env.
     env_file: market-stream.env
 

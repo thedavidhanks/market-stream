@@ -3,6 +3,8 @@ import asyncio
 import datetime
 import pytz
 import os
+import signal
+import sys
 
 from alpaca.data.live import StockDataStream, CryptoDataStream
 from alpaca.data.live.websocket import DataStream
@@ -24,6 +26,7 @@ API_SECRET = os.getenv("MS_ALPACA_API_SECRET", default="")
 STOCK_TESTING_URL = "wss://stream.data.alpaca.markets/v2/test"
 # STOCK_SANDBOX_URL = "wss://stream.data.sandbox.alpaca.markets/v2/iex"
 CHECK_FREQUENCY = 300  # 5 minutes
+STREAM_STOP_TIMEOUT_SEC = 10  # compose.yaml's stop_grace_period must exceed this
 
 TESTING = False
 
@@ -242,40 +245,92 @@ async def update_crypto_symbols(wss_client, symbols_to_track=()):
         else:
             logger.info('update_crypto_symbols: No changes to crypto to track')
 
-async def start_stop_stock_stream(wss_client: DataStream, exit_off_hours: bool = True):
+def start_stream_thread(wss_client: DataStream, client_type: str) -> asyncio.Task:
+    """
+    Run the blocking Alpaca client in a worker thread.
+
+    The caller must keep the returned task. The event loop holds only a weak
+    reference to it, and stop_stream() needs it to wait for the thread.
+    """
+    return asyncio.create_task(asyncio.to_thread(run_wss_client, wss_client, client_type=client_type))
+
+async def stop_stream(wss_client: DataStream, stream_thread: asyncio.Task, client_type: str):
+    """
+    Signal the Alpaca client to close, then wait for its thread to finish.
+
+    stop_ws() only sets a flag and queues a stop message, so it is safe to call
+    whether or not run() ever started. Alpaca checks the queue at least every
+    5 seconds, so the thread normally ends well within STREAM_STOP_TIMEOUT_SEC.
+    """
+    await wss_client.stop_ws()
+    done, _ = await asyncio.wait({stream_thread}, timeout=STREAM_STOP_TIMEOUT_SEC)
+    if not done:
+        logger.warning(f"{client_type} stream did not stop within {STREAM_STOP_TIMEOUT_SEC} seconds")
+
+async def run_crypto_stream(wss_client: DataStream | None):
+    """Run the crypto client until its stream ends or this task is cancelled."""
+    if wss_client is None:
+        logger.error("Error: WebSocket client is None. Exiting run_crypto_stream.")
+        return
+    stream_thread = start_stream_thread(wss_client, "crypto")
+    try:
+        # shield() keeps a cancellation from cancelling stream_thread itself,
+        # so the finally block can still wait for the thread to end.
+        await asyncio.shield(stream_thread)
+    finally:
+        if not stream_thread.done():
+            await stop_stream(wss_client, stream_thread, "crypto")
+
+async def start_stop_stock_stream(wss_client: DataStream | None, exit_off_hours: bool = True):
     if wss_client is None:
         logger.error("Error: WebSocket client is None. Exiting start_stop_stock_stream.")
         return
     # sleep for 5 seconds to allow the client to start
     await asyncio.sleep(5)
 
-    while True:
-        if is_trading_hours():
-            # If the client has stopped, start the client
-            if not wss_client._running:
-                logger.info("Starting the stock stream...")
-                asyncio.create_task(asyncio.to_thread(run_wss_client, wss_client, client_type="stock"))
-        else:
-            # If the client is running, stop the client
-            if wss_client._running:
-                str_tmp = "temporarily" if not exit_off_hours else ""
-                logger.info(f"Trading hours have ended. Closing stock stream connection {str_tmp}...")
-                await wss_client.stop_ws()
-                if exit_off_hours:
-                    break
+    # Track the thread instead of wss_client._running. Alpaca sets _running to
+    # False while it reconnects, which used to start a second thread.
+    stream_thread: asyncio.Task | None = None
+    try:
+        while True:
+            if is_trading_hours():
+                if stream_thread is None or stream_thread.done():
+                    logger.info("Starting the stock stream...")
+                    stream_thread = start_stream_thread(wss_client, "stock")
             else:
-                logger.info("Currently outside of trading hours. Stock stream connection is closed.")
+                if stream_thread is not None and not stream_thread.done():
+                    str_tmp = "temporarily" if not exit_off_hours else ""
+                    logger.info(f"Trading hours have ended. Closing stock stream connection {str_tmp}...")
+                    await stop_stream(wss_client, stream_thread, "stock")
+                    if exit_off_hours:
+                        break
+                else:
+                    logger.info("Currently outside of trading hours. Stock stream connection is closed.")
 
-        await asyncio.sleep(60)  # Check every minute
+            await asyncio.sleep(60)  # Check every minute
+    finally:
+        if stream_thread is not None and not stream_thread.done():
+            await stop_stream(wss_client, stream_thread, "stock")
 
 async def sub_bars():
     """
     start 4 tasks:
     - start_stop_stock_stream: starts and stops a stock tracking client that is connected to alpaca's websocket
     - update_symbols: updates the symbols to track at a specified interval.
-    - run_wss_client: starts a crypto tracking client that is connected to alpaca's websocket
+    - run_crypto_stream: runs a crypto tracking client that is connected to alpaca's websocket
     - update_crypto_symbols: updates the crypto symbols to track at a specified interval.
+
+    SIGINT (Ctrl+C) and SIGTERM (docker stop) both cancel this task. Each stream
+    task then stops its Alpaca client and waits for its thread before exiting.
     """
+    # asyncio.run() already turns SIGINT into a cancellation. Do the same for SIGTERM.
+    main_task = asyncio.current_task()
+    assert main_task is not None  # sub_bars always runs inside a task
+    try:
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, main_task.cancel)
+    except NotImplementedError:
+        logger.warning("SIGTERM handler is not supported on this platform")
+
     stock_symbols = get_stocks_to_track()
     crypto_symbols = get_crypto_to_track()
 
@@ -295,27 +350,20 @@ async def sub_bars():
     # A crypto data stream client
     wss_crypto_client = start_sub(stocks_to_track=crypto_symbols, asset='crypto')
 
+    # TaskGroup cancels the other tasks when one fails, unlike gather().
+    # A failure surfaces as an ExceptionGroup, which main() logs.
     try:
-        await asyncio.gather(
-            # thread for tracking stock data
-            update_symbols(wss_stock_client, symbols_to_track=stock_symbols),
-            start_stop_stock_stream(wss_stock_client, exit_off_hours=False),
+        async with asyncio.TaskGroup() as tg:
+            # stock data
+            tg.create_task(update_symbols(wss_stock_client, symbols_to_track=stock_symbols))
+            tg.create_task(start_stop_stock_stream(wss_stock_client, exit_off_hours=False))
 
-            # thread for tracking crypto data
-            asyncio.to_thread(run_wss_client, wss_crypto_client, client_type="crypto"),
-            update_crypto_symbols(wss_crypto_client, symbols_to_track=crypto_symbols)
-        )
+            # crypto data
+            tg.create_task(run_crypto_stream(wss_crypto_client))
+            tg.create_task(update_crypto_symbols(wss_crypto_client, symbols_to_track=crypto_symbols))
     except asyncio.CancelledError:
-        logger.error("Subscription interrupted")
-    except Exception as e:
-        logger.error(f"Unknown Error in sub_bars: {e}")
-    finally:
-        if wss_stock_client is not None:
-            logger.info("Stopping stock WebSocket client...")
-            wss_stock_client.stop()
-        if wss_crypto_client is not None:
-            logger.info("Stopping crypto WebSocket client...")
-            wss_crypto_client.stop()
+        logger.info("Shutdown requested. Stream clients are stopped.")
+        raise  # Re-raise so asyncio.run() reports the interruption.
 
 def main():
     # Create an ArgumentParser object
@@ -333,10 +381,12 @@ def main():
 
     try:
         asyncio.run(sub_bars())
-    except KeyboardInterrupt:
-        logger.info("Program interrupted")
-    except Exception as e:
-        logger.error(f"Error in main: {e}")
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        # Ctrl+C surfaces as KeyboardInterrupt. SIGTERM surfaces as CancelledError.
+        logger.info("Program stopped")
+    except Exception:
+        logger.exception("Error in main")
+        sys.exit(1)
 
 if __name__== "__main__":
     main()

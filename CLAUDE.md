@@ -17,7 +17,7 @@ python main.py --log-verbosity DEBUG    # file log level: DEBUG/INFO/WARNING/ERR
 python helpers/alpaca_cryptos.py        # print Alpaca's current crypto symbols (needs `requests`, not in requirements.txt)
 ```
 
-The repository has no test suite or linter. `Dockerfile` and `compose.yaml` build and run the service on the NAS, and README.md ("Run on the NAS with Docker") describes them. `test.py` is a scratch script. Running it only opens a database connection through `a_connect_test()`.
+The repository has no linter. Install `requirements-dev.txt` and run `python -m pytest` from the repo root to run the tests in `tests/`. The SQL tests start a throwaway local PostgreSQL through the `pgserver` package. They never connect to the NAS database. `Dockerfile` and `compose.yaml` build and run the service on the NAS, and README.md ("Run on the NAS with Docker") describes them. `test.py` is a scratch script. Running it only opens a database connection through `a_connect_test()`.
 
 The `-v/--verbosity` flag is parsed but has no effect. The console handler is fixed at INFO in `helpers/logger.py`.
 
@@ -54,7 +54,7 @@ Alpaca's `DataStream.run()` blocks, so the code always wraps it in `asyncio.to_t
 
 ### Where the symbol lists come from
 
-`get_stocks_to_track()` and `get_crypto_to_track()` in `helpers/database.py` build the union of two queries.
+`get_stocks_to_track()` and `get_crypto_to_track()` in `helpers/database.py` both call `_get_symbols_to_track()`. It runs one `UNION` query, `_SYMBOLS_TO_TRACK_QUERY`, which combines two parts.
 
 1. The first query returns symbols in `stock_targets` that have `weight > 0`, the matching `type` (`'stock'` or `'crypto'`), and an active `portfolio_configs` row.
 2. The second query returns symbols in `orders` whose summed buy quantity exceeds summed sell quantity, filtered by `asset_class` (`'us_equity'` or `'crypto'`).

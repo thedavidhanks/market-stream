@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest==9.2.0
+# pgserver bundles a throwaway PostgreSQL server for the SQL tests.
+pgserver==0.1.4
