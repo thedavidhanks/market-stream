@@ -1,3 +1,18 @@
 {
-  "model": "claude-opus-5-5"
+  
+  "gcpAuthRefresh": "gcloud auth application-default login",
+  "env": {
+    "CLAUDE_CODE_USE_VERTEX": "1",
+    "ANTHROPIC_VERTEX_PROJECT_ID": "rice-tti-pocs",
+    "CLOUD_ML_REGION": "global",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5"
+  },
+  "model": "opus",
+  "permissions": {
+    "allow": [
+      
+      "mcp__duckduckgo__web-search"
+    ],
+    "deny": ["WebSearch", "Bash(git merge:*)", "Bash(gh pr merge:*)"]
+  }
 }
