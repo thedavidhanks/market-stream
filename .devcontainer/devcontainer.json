@@ -22,6 +22,9 @@
 		// It is NOT the Windows ~/.claude, because that folder stores plugin
 		// paths as Windows paths.
 		"source=claude-code-config,target=/home/vscode/.claude,type=volume",
+		// GitHub CLI login (hosts.yml), shared with Dave's other dev containers
+		// so "gh auth login" survives a rebuild.
+		"source=gh-config,target=/home/vscode/.config/gh,type=volume",
 		// Dave's global Claude instructions from the Windows host, read-only.
 		"source=${localEnv:USERPROFILE}/.claude/CLAUDE.md,target=/home/vscode/.claude/CLAUDE.md,type=bind,readonly",
 		"source=${localEnv:USERPROFILE}/.claude/style-examples.md,target=/home/vscode/.claude/style-examples.md,type=bind,readonly"
@@ -29,7 +32,9 @@
 
 	"features": {
 		// gcloud CLI, so "gcloud auth application-default login" works in here.
-		"ghcr.io/dhoeric/features/google-cloud-cli:1": {}
+		"ghcr.io/dhoeric/features/google-cloud-cli:1": {},
+		// GitHub CLI, for issues and pull requests and the github-workflow plugin.
+		"ghcr.io/devcontainers/features/github-cli:1": {}
 	},
 
 	"containerEnv": {
@@ -49,8 +54,10 @@
 	// Use 'forwardPorts' to make a list of ports inside the container available locally.
 	"forwardPorts": [5434],
 
-	// Use 'postCreateCommand' to run commands after the container is created.
-	// "postCreateCommand": "pip3 install --user -r requirements.txt",
+	// Sign in to gh and to gcloud application-default credentials. The script
+	// skips any login that already works. Rerun it by hand if it could not
+	// prompt: bash .devcontainer/login.sh
+	"postCreateCommand": "bash .devcontainer/login.sh",
 
 	// Root owns the workspace folder, but the container runs as vscode. Git
 	// rejects a repository owned by another user as "dubious ownership".

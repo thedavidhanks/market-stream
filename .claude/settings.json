@@ -8,11 +8,19 @@
     "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5"
   },
   "model": "opus",
+  "extraKnownMarketplaces": {
+    "github-workflows": {
+      "source": { "source": "github", "repo": "thedavidhanks/github-workflows" }
+    }
+  },
+  "enabledPlugins": {
+    "github-workflow@github-workflows": true
+  },
   "permissions": {
     "allow": [
       
       "mcp__duckduckgo__web-search"
     ],
-    "deny": ["WebSearch", "Bash(git merge:*)", "Bash(gh pr merge:*)"]
+    "deny": ["WebSearch", "Bash(gh pr merge:*)"]
   }
 }

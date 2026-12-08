@@ -26,7 +26,9 @@ USER vscode
 #   2. ~/.config is the parent of the gcloud volume. Without this line
 #      Docker would create ~/.config as root, and other tools could not write
 #      their config there.
-RUN mkdir -p /home/vscode/.claude /home/vscode/.config
+#   3. ~/.config/gh receives the named volume that holds the gh login.
+#      Creating it here makes the new volume owned by vscode.
+RUN mkdir -p /home/vscode/.claude /home/vscode/.config/gh
 
 # Install the Claude Code CLI with Anthropic's native installer. It installs to
 # ~/.local/bin/claude. A rebuild installs the newest version.
