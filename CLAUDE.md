@@ -57,13 +57,22 @@ The schema lives in `data/` and must be applied in order: `db_create.sql`, then 
 
 1. It runs `test_socket()` from `helpers/datastream_helper.py` against both the crypto and stock stream URLs. This pre-flight check authenticates and subscribes once, so the program exits early when Alpaca reports "connection limit exceeded".
 2. It builds one `StockDataStream` and one `CryptoDataStream` through `start_sub()`. Both clients subscribe to bars and updated bars.
-3. It gathers four concurrent tasks.
-   - `start_stop_stock_stream` polls every 60 seconds. It starts the stock client inside the trading window and calls `stop_ws()` outside it. The window is weekdays from 04:00 to 20:00 US/Eastern, which covers extended hours.
-   - `update_symbols` re-reads the stock symbol list every `CHECK_FREQUENCY` (300 seconds). It re-subscribes the stock client when the list changes. The lookup runs in a worker thread through `asyncio.to_thread`, so a slow database does not block the event loop. A failed lookup is logged with its traceback, and the loop keeps the current list and tries again next cycle. Both refresh loops share `_refresh_symbols_loop()`.
-   - The crypto client runs all the time in a thread through `run_wss_client`.
-   - `update_crypto_symbols` does the same refresh as `update_symbols` for crypto.
+3. It runs four concurrent tasks in an `asyncio.TaskGroup`. If one task raises, the group cancels the others, and `main()` logs the error and exits with status 1.
+   1. `start_stop_stock_stream` polls every 60 seconds. It starts the stock client inside the trading window and calls `stop_ws()` outside it. The window is weekdays from 04:00 to 20:00 US/Eastern, which covers extended hours. If the stock thread ends inside the window, the next poll starts it again.
+   2. `update_symbols` re-reads the stock symbol list every `CHECK_FREQUENCY` (300 seconds). It re-subscribes the stock client when the list changes. Both refresh loops share `_refresh_symbols_loop()`.
+   3. `run_crypto_stream` runs the crypto client in a thread through `run_wss_client`. If that thread ends without a shutdown request, the task raises `RuntimeError`. The process then exits, and Docker's `restart: unless-stopped` policy starts a fresh one.
+   4. `update_crypto_symbols` does the same refresh as `update_symbols` for crypto.
 
 Alpaca's `DataStream.run()` blocks, so the code always wraps it in `asyncio.to_thread`.
+
+The refresh loop handles failures as follows.
+
+1. The symbol lookup runs in a worker thread through `asyncio.to_thread`, so a slow database does not block the event loop.
+2. `update_sub()` also runs in a worker thread. The SDK's subscribe and unsubscribe calls wait for Alpaca's own thread to answer, so the loop gives up after `UPDATE_SUB_TIMEOUT_SEC` (30 seconds).
+3. If the lookup or `update_sub()` raises or times out, the loop logs the traceback. It keeps the current list, so the next cycle compares against that list and retries.
+4. `update_sub()` unsubscribes only symbols that still have a handler. An earlier failed update can leave some symbols already removed, and the SDK raises `KeyError` for those.
+
+A stream thread starts only when its client has at least one subscribed symbol. Without one, alpaca-py's `_run_forever()` spins on `asyncio.sleep(0)` and uses a full CPU core. `has_subscriptions()` checks the condition, and the stock poll and `run_crypto_stream` both wait until it is true. The refresh loop makes it true when it first finds symbols. `has_subscriptions()` and `update_sub()` read alpaca-py's private `_handlers` dict, so upgrading the pinned `alpaca-py` version requires checking them.
 
 ### Where the symbol lists come from
 
