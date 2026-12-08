@@ -8,7 +8,7 @@ market-stream is one service in the larger ML-Trading-System. It subscribes to A
 
 ## Commands
 
-The project targets Python 3.12. The dev container in `.devcontainer/` installs `requirements.txt`.
+The project targets Python 3.12. The dev container in `.devcontainer/` installs `requirements-dev.txt`, which pulls in `requirements.txt`. Its `postCreateCommand` then runs `pre-commit install` before `login.sh`.
 
 ```bash
 pip install -r requirements.txt
@@ -17,13 +17,26 @@ python main.py --log-verbosity DEBUG    # file log level: DEBUG/INFO/WARNING/ERR
 python helpers/alpaca_cryptos.py        # print Alpaca's current crypto symbols (needs `requests`, not in requirements.txt)
 ```
 
-The repository has no linter. Install `requirements-dev.txt` and run `python -m pytest` from the repo root to run the tests in `tests/`. The SQL tests start a throwaway local PostgreSQL through the `pgserver` package. They never connect to the NAS database. `Dockerfile` and `compose.yaml` build and run the service on the NAS, and README.md ("Run on the NAS with Docker") describes them. `test.py` is a scratch script. Running it only opens a database connection through `a_connect_test()`.
+Install `requirements-dev.txt` to get `pytest`, `ruff`, and `pre-commit`.
+
+```bash
+python -m pytest              # run the tests in tests/, including the lint test
+ruff check .                  # lint the code
+ruff check --fix .            # lint the code and apply ruff's automatic fixes
+ruff format .                 # format the code
+pre-commit install            # once per clone; makes every commit run ruff check --fix and ruff format
+pre-commit run --all-files    # run those same hooks against the whole repo on demand
+```
+
+`tests/test_lint.py` runs `ruff check .` and `ruff format --check .` as part of that same `pytest` run, so a lint or format failure shows up as a failing test. `pyproject.toml` holds the Ruff configuration for Python 3.12 and a line length of 100 characters. It selects the E, F, W, I, B, and UP rule sets. `.github/workflows/ci.yml` runs `ruff check .`, `ruff format --check .`, and `python -m pytest` on Python 3.12 for every push and pull request. The workflow sets dummy `MS_*` environment variables, so it needs no secrets and never touches the NAS.
+
+The SQL tests start a throwaway local PostgreSQL through the `pgserver` package. They never connect to the NAS database. `Dockerfile` and `compose.yaml` build and run the service on the NAS, and README.md ("Run on the NAS with Docker") describes them.
 
 The `-v/--verbosity` flag is parsed but has no effect. The console handler is fixed at INFO in `helpers/logger.py`.
 
 ## Configuration
 
-Every module calls `load_dotenv()` and reads environment variables at import time. The `.env` file in the repo root must define `MS_ALPACA_API_KEY`, `MS_ALPACA_API_SECRET`, `MS_DB_URL`, `MS_DB_PORT`, `MS_DB_USER`, `MS_DB_PWD`, and `MS_DB_NAME`. `test.py` reads `ALPACA_API_KEY` without the `MS_` prefix, which is inconsistent with the rest of the code.
+Every module calls `load_dotenv()` and reads environment variables at import time. The `.env` file in the repo root must define `MS_ALPACA_API_KEY`, `MS_ALPACA_API_SECRET`, `MS_DB_URL`, `MS_DB_PORT`, `MS_DB_USER`, `MS_DB_PWD`, and `MS_DB_NAME`.
 
 The logger is created on import and writes to `logs/app_YYYY-MM-DD.log` with a relative path. Run every script from the repo root, or the file handler will fail.
 
@@ -61,7 +74,7 @@ Alpaca's `DataStream.run()` blocks, so the code always wraps it in `asyncio.to_t
 
 The `filled_qty` column is text. The query treats any value that is not a finite number as NULL and ignores it silently. Examples include `''`, `'abc'`, `'NaN'`, and `'Infinity'`. The query also ignores any value whose magnitude is `1e100` or more, because summing such values can overflow `numeric`. The guard uses `pg_input_is_valid`, so the query needs PostgreSQL 16 or newer.
 
-To change what the service tracks, change the database rows. `helpers/static_vars.py` is unused.
+To change what the service tracks, change the database rows.
 
 ### Write path
 
@@ -72,11 +85,4 @@ Stock bars and crypto bars both go into the same `stock_bars` table. Each bar op
 
 Both functions write through `add_bar_to_stock_bars`, which runs `INSERT ... ON CONFLICT (symbol, "time") DO UPDATE`. A repeated bar therefore overwrites the stored row instead of raising `UniqueViolation`. Both handlers in `main.py` catch and log write errors, so one failed bar does not stop the stream.
 
-`add_bar_row_to_db` accepts either an Alpaca `Bar` or the string form of a bar. `helpers/barConversion.py` parses the string form and calls `eval` on the timestamp. Only the simulated-bar code produces strings.
-
-## Known dead or duplicated code
-
-1. `start_stream()` in `helpers/datastream_helper.py` duplicates `start_sub()` in `main.py`. `main.py` uses `start_sub()`. Only `test.py` uses `start_stream()`.
-2. `live_stock_stream()`, `simulate_subscribe_bars()`, and `add_trade_row_to_db()` in `main.py` are never called. Trade subscriptions are therefore not active, and nothing writes to `stock_trades_real_time`.
-3. The `TESTING` flag is defined separately in `main.py` and in `helpers/datastream_helper.py`. The sandbox URL that it selects does not work.
-4. `simple-term-menu` in `requirements.txt` is not imported anywhere.
+`add_bar_row_to_db` accepts only an Alpaca `Bar`. Nothing in the code writes to `stock_trades_real_time`. The code does not subscribe to trades. The table still exists in `data/db_create.sql`.

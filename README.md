@@ -112,6 +112,19 @@ options:
   --log-verbosity LOG_VERBOSITY
                         Set log file verbosity level. Options are "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL". Default is "INFO".
 ```
+
+# Development
+
+Install `requirements-dev.txt` to get `pytest`, `ruff`, and `pre-commit`.
+
+```
+$ pip install -r requirements-dev.txt
+```
+
+Run `python -m pytest` from the repo root to run the tests in `tests/`. The suite includes a lint test, so it also runs `ruff check .` and `ruff format --check .`. The SQL tests start a throwaway local PostgreSQL through the `pgserver` package. They never connect to the NAS database.
+
+Run `pre-commit install` once per clone. After that, every commit runs `ruff check --fix` and `ruff format` automatically. Run `pre-commit run --all-files` to apply those same checks to the whole repository on demand.
+
 # License
 
 This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for more details.
