@@ -11,7 +11,7 @@ from alpaca.data.live.websocket import DataStream
 
 from dotenv import load_dotenv
 
-from helpers.database import connect_to_db, add_bar_row_to_db, add_trade_to_stock_trades, get_stocks_to_track, update_bar_row_in_db, get_crypto_to_track
+from helpers.database import add_bar_row_to_db, get_stocks_to_track, update_bar_row_in_db, get_crypto_to_track
 from helpers.stringHelper import bar_to_oneline_string
 from helpers.datastream_helper import test_socket, get_wss_url
 from helpers.logger import logger, set_file_log_level
@@ -22,13 +22,8 @@ load_dotenv()
 API_KEY = os.getenv("MS_ALPACA_API_KEY", default="")
 API_SECRET = os.getenv("MS_ALPACA_API_SECRET", default="")
 
-# https://docs.alpaca.markets/docs/streaming-market-data
-STOCK_TESTING_URL = "wss://stream.data.alpaca.markets/v2/test"
-# STOCK_SANDBOX_URL = "wss://stream.data.sandbox.alpaca.markets/v2/iex"
 CHECK_FREQUENCY = 300  # 5 minutes
 STREAM_STOP_TIMEOUT_SEC = 10  # compose.yaml's stop_grace_period must exceed this
-
-TESTING = False
 
 # Alpaca supports extended trading hours from 4:00 AM to 8:00 PM EST
 # https://docs.alpaca.markets/docs/orders-at-alpaca#orders-submitted-outside-of-eligible-trading-hours
@@ -51,87 +46,6 @@ def is_trading_hours():
     if current_time.weekday() < 5 and start_time <= current_time <= end_time:
         return True
     return  False
-
-async def close_after_trading_hours(wss_client):
-    # sleep for 5 seconds to allow the client to start
-    await asyncio.sleep(5)
-
-    while True:
-        if is_trading_hours():
-            await asyncio.sleep(60)  # Check every minute
-
-        else:
-            logger.info("Trading hours have ended. Closing connection...")
-            await wss_client.stop_ws()
-            break
-
-# Create a function that will replace subscribe_bars during non-trading hours.  
-# It should take the same arguments as subscribe_bars and call the handler every minute with a random string like, symbol='AAPL' timestamp=datetime.datetime(2024, 9, 23, 19, 59, tzinfo=datetime.timezone.utc) open=226.375 high=226.63 low=226.3 close=226.49 volume=15052.0 trade_count=208.0 vwap=226.463702
-def simulate_subscribe_bars(bar_data_handler, *symbols):
-    SLEEP_TIME_SEC = 60
-    # Every minute, call the bar_data_handler with a random string
-    import random
-    import datetime
-
-    async def simulate():
-        fake_it = True
-        while fake_it:
-            for symbol in symbols:
-                ts_now = repr(datetime.datetime.now(datetime.timezone.utc))
-                data = f"symbol='{symbol}' timestamp={ts_now} open={random.uniform(100, 200):.2f} high={random.uniform(100, 200):.2f} low={random.uniform(100, 200):.2f} close={random.uniform(100, 200):.2f} volume={random.randint(100, 200)} trade_count={random.randint(100, 200)} vwap={random.uniform(100, 200):.2f}"
-                await bar_data_handler(data)
-            if not is_trading_hours():
-                fake_it = False
-            await asyncio.sleep(SLEEP_TIME_SEC)
-
-    asyncio.run(simulate())
-
-def add_trade_row_to_db(data):
-    # Connect to the database
-    db_connection = connect_to_db()
-
-    # Insert the data into the database
-    add_trade_to_stock_trades(data, db_connection)
-
-    db_connection.close()
-
-async def live_stock_stream(symbols, simulate=False, subscribe_trades=False):
-    """
-    Subscribe to the live stock data stream for the given symbols.
-
-    INPUTS:
-    symbols: tuple - The symbols to subscribe to.
-    """
-        
-    async def trade_data_handler(data):
-        logger.info(f'TRADE: {data}')
-        add_trade_row_to_db(data)     
-
-    if not is_trading_hours():
-        logger.info('live_stock_stream: Currently outside of trading hours.')
-        if simulate:
-            logger.info('Simulating data...')
-            simulate_subscribe_bars(bar_data_handler, *symbols)
-        else:
-            logger.info('Guess we\'ll wait...')
-    # Subscribe stock data stream
-    if simulate:
-        logger.info('Subscribing to simulated data...')
-        wss_client = StockDataStream(API_KEY, API_SECRET, url_override=STOCK_TESTING_URL)
-    else:    
-        logger.info('Subscribing to live data...')
-        wss_client = StockDataStream(API_KEY, API_SECRET)
-    wss_client.subscribe_bars(bar_data_handler, *symbols)
-    wss_client.subscribe_updated_bars(updatebar_data_handler, *symbols)
-    if subscribe_trades:
-        wss_client.subscribe_trades(trade_data_handler, *symbols)
-
-    ## Wait for the trading hours to end, then close the connection  
-    # Run the WebSocket client and trading hours check concurrently
-    await asyncio.gather(
-        asyncio.to_thread(wss_client.run),
-        close_after_trading_hours(wss_client)
-    )
 
 def run_wss_client(wss_client: DataStream, client_type="unknown"):
     if wss_client is None:
@@ -169,11 +83,9 @@ async def updatebar_data_handler(data):
 def start_sub(stocks_to_track=None, asset='stock'):
     """
     Start the WebSocket client and subscribe to the bars for the symbols to track.
-
-    Alpaca provides sandbox urls for testing, but does not explain how to connect to them.
     """
-    stock_url = get_wss_url('stock', testing=TESTING)
-    crypto_url = get_wss_url('crypto', testing=TESTING)
+    stock_url = get_wss_url('stock')
+    crypto_url = get_wss_url('crypto')
     
     # if stocks_to_track is None, get the stocks to track from the database.  
     # if asset is crypto, then use get_crypto_to_track() otherwise use get_stocks_to_track()
@@ -338,8 +250,8 @@ async def sub_bars():
     crypto_symbols = get_crypto_to_track()
 
     # A check for the connection limit exceeded error
-    crypto_stream_url = get_wss_url('crypto', testing=TESTING)
-    stock_stream_url = get_wss_url('stock', testing=TESTING)
+    crypto_stream_url = get_wss_url('crypto')
+    stock_stream_url = get_wss_url('stock')
     connection_available = await test_socket(url=crypto_stream_url)
     if connection_available:
         connection_available = await test_socket(url=stock_stream_url)

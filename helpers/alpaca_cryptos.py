@@ -53,6 +53,4 @@ def get_crypto_symbols_and_names():
 
 
 if __name__ == '__main__':
-    # print(get_crypto_data())
     print(get_crypto_symbols())
-    # print(get_crypto_symbols_and_names())
