@@ -46,7 +46,7 @@ The schema lives in `data/` and must be applied in order: `db_create.sql`, then 
 2. It builds one `StockDataStream` and one `CryptoDataStream` through `start_sub()`. Both clients subscribe to bars and updated bars.
 3. It gathers four concurrent tasks.
    - `start_stop_stock_stream` polls every 60 seconds. It starts the stock client inside the trading window and calls `stop_ws()` outside it. The window is weekdays from 04:00 to 20:00 US/Eastern, which covers extended hours.
-   - `update_symbols` re-reads the stock symbol list every `CHECK_FREQUENCY` (300 seconds). It re-subscribes the stock client when the list changes.
+   - `update_symbols` re-reads the stock symbol list every `CHECK_FREQUENCY` (300 seconds). It re-subscribes the stock client when the list changes. The lookup runs in a worker thread through `asyncio.to_thread`, so a slow database does not block the event loop. A failed lookup is logged with its traceback, and the loop keeps the current list and tries again next cycle. Both refresh loops share `_refresh_symbols_loop()`.
    - The crypto client runs all the time in a thread through `run_wss_client`.
    - `update_crypto_symbols` does the same refresh as `update_symbols` for crypto.
 

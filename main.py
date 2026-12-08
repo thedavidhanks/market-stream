@@ -212,38 +212,41 @@ def update_sub(client, new_symbols, old_symbols):
     client.unsubscribe_updated_bars(*old_symbols)
     client.subscribe_updated_bars(updatebar_data_handler, *new_symbols)
 
-async def update_symbols(wss_client, symbols_to_track=()):
-    current_stocks_to_track = symbols_to_track
+async def _refresh_symbols_loop(wss_client, symbols_to_track, lookup, name, kind):
+    """
+    Re-read the symbol list every CHECK_FREQUENCY seconds and re-subscribe on change.
+
+    lookup is a synchronous database call, so it runs in a worker thread to keep
+    the event loop free. A failed lookup is logged and the current list is kept.
+    name is the log prefix, and kind ('stocks' or 'crypto') appears in messages.
+    """
+    current_to_track = symbols_to_track
 
     while True:
-        # if is_trading_hours():
-        logger.info(f'update_symbols: sleeping for {CHECK_FREQUENCY} secs...')
+        logger.info(f'{name}: sleeping for {CHECK_FREQUENCY} secs...')
         await asyncio.sleep(CHECK_FREQUENCY)  # Sleep for 5 minutes
-        
-        # Check if the symbols to track have changed
-        new_stocks_to_track = get_stocks_to_track()        
-        if sorted(current_stocks_to_track) != sorted(new_stocks_to_track):
-            logger.info(f'update_symbols: Updating stocks to track...now tracking {new_stocks_to_track}')
-            old_stocks = set(current_stocks_to_track)
-            update_sub(wss_client, new_stocks_to_track, old_stocks)
-            current_stocks_to_track = new_stocks_to_track
+
+        # Check if the symbols to track have changed.
+        # except Exception does not catch asyncio.CancelledError, so shutdown still works.
+        try:
+            new_to_track = await asyncio.to_thread(lookup)
+        except Exception:
+            logger.exception(f'{name}: Failed to read {kind} to track; keeping current list {current_to_track}')
+            continue
+
+        if sorted(current_to_track) != sorted(new_to_track):
+            logger.info(f'{name}: Updating {kind} to track...now tracking {new_to_track}')
+            old_symbols = set(current_to_track)
+            update_sub(wss_client, new_to_track, old_symbols)
+            current_to_track = new_to_track
         else:
-            logger.info('update_symbols: No changes to stocks to track')
+            logger.info(f'{name}: No changes to {kind} to track')
+
+async def update_symbols(wss_client, symbols_to_track=()):
+    await _refresh_symbols_loop(wss_client, symbols_to_track, get_stocks_to_track, 'update_symbols', 'stocks')
 
 async def update_crypto_symbols(wss_client, symbols_to_track=()):
-    current_crypto_to_track = symbols_to_track
-
-    while True:
-        logger.info(f'update_crypto_symbols: sleeping for {CHECK_FREQUENCY} secs...')
-        await asyncio.sleep(CHECK_FREQUENCY)  # Sleep for 5 minutes
-        new_crypto_to_track = get_crypto_to_track()
-        if sorted(current_crypto_to_track) != sorted(new_crypto_to_track):
-            logger.info(f'update_crypto_symbols: Updating crypto to track...now tracking {new_crypto_to_track}')
-            old_crypto = set(current_crypto_to_track)
-            update_sub(wss_client, new_crypto_to_track, old_crypto)
-            current_crypto_to_track = new_crypto_to_track
-        else:
-            logger.info('update_crypto_symbols: No changes to crypto to track')
+    await _refresh_symbols_loop(wss_client, symbols_to_track, get_crypto_to_track, 'update_crypto_symbols', 'crypto')
 
 def start_stream_thread(wss_client: DataStream, client_type: str) -> asyncio.Task:
     """
