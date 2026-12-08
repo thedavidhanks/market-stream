@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    # Every module calls load_dotenv() and reads these at import time, even
+    # though CI never connects to the NAS database or to Alpaca. The values
+    # below are dummies so the imports succeed. MS_DB_PORT is numeric because
+    # connect_to_db() passes it straight to psycopg.connect().
+    env:
+      MS_ALPACA_API_KEY: dummy-key
+      MS_ALPACA_API_SECRET: dummy-secret
+      MS_DB_URL: localhost
+      MS_DB_PORT: "5432"
+      MS_DB_USER: dummy-user
+      MS_DB_PWD: dummy-password
+      MS_DB_NAME: dummy-db
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - run: pip install -r requirements-dev.txt
+
+      - run: ruff check .
+
+      - run: ruff format --check .
+
+      - run: python -m pytest

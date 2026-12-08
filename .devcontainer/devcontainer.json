@@ -54,10 +54,13 @@
 	// Use 'forwardPorts' to make a list of ports inside the container available locally.
 	"forwardPorts": [5434],
 
-	// Sign in to gh and to gcloud application-default credentials. The script
-	// skips any login that already works. Rerun it by hand if it could not
-	// prompt: bash .devcontainer/login.sh
-	"postCreateCommand": "bash .devcontainer/login.sh",
+	// Install the git hook from .pre-commit-config.yaml, then sign in to gh and
+	// to gcloud application-default credentials. pre-commit install must run
+	// after the workspace is mounted, because the hook lives in the repo's
+	// .git directory, which the Dockerfile build stage never sees. The login
+	// script skips any login that already works. Rerun it by hand if it could
+	// not prompt: bash .devcontainer/login.sh
+	"postCreateCommand": "pre-commit install && bash .devcontainer/login.sh",
 
 	// Root owns the workspace folder, but the container runs as vscode. Git
 	// rejects a repository owned by another user as "dubious ownership".
@@ -68,7 +71,17 @@
 	// Configure tool-specific properties.
 	"customizations": {
 		"vscode": {
-			"extensions": ["anthropic.claude-code"]
+			"extensions": ["anthropic.claude-code", "charliermarsh.ruff"],
+			"settings": {
+				"[python]": {
+					"editor.defaultFormatter": "charliermarsh.ruff",
+					"editor.formatOnSave": true,
+					"editor.codeActionsOnSave": {
+						"source.fixAll": "explicit",
+						"source.organizeImports": "explicit"
+					}
+				}
+			}
 		}
 	}
 

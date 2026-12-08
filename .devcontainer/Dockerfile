@@ -9,9 +9,11 @@ WORKDIR /app
 # Nothing here uses Yarn, so remove the source.
 RUN rm -f /etc/apt/sources.list.d/yarn.list
 
-# Install python dependencies
-COPY requirements.txt ./requirements.txt
-RUN pip install --no-cache-dir -r requirements.txt
+# Install python dependencies. requirements-dev.txt pulls in requirements.txt
+# with "-r requirements.txt", so copy both and install from the dev file. The
+# dev file adds ruff and pre-commit, which postCreateCommand below relies on.
+COPY requirements.txt requirements-dev.txt ./
+RUN pip install --no-cache-dir -r requirements-dev.txt
 
 # COPY . .
 
