@@ -28,6 +28,8 @@ API_SECRET = os.getenv("MS_ALPACA_API_SECRET", default="")
 
 CHECK_FREQUENCY = 300  # 5 minutes
 STREAM_STOP_TIMEOUT_SEC = 10  # compose.yaml's stop_grace_period must exceed this
+UPDATE_SUB_TIMEOUT_SEC = 30  # longest wait for Alpaca to confirm a re-subscription
+SYMBOL_WAIT_SEC = 60  # how often a stream without symbols checks again before starting
 
 # Alpaca supports extended trading hours from 4:00 AM to 8:00 PM EST
 # https://docs.alpaca.markets/docs/orders-at-alpaca#orders-submitted-outside-of-eligible-trading-hours
@@ -131,13 +133,40 @@ def start_sub(stocks_to_track=None, asset="stock"):
     return wss_client
 
 
+def _subscribed(client, channel, symbols):
+    """
+    Return the symbols that still have a handler on the client's channel.
+
+    A failed update_sub() can leave some old symbols already unsubscribed. The SDK
+    raises KeyError when it is asked to remove a symbol it does not have, so the
+    retry must skip those symbols. This reads alpaca-py's private _handlers dict,
+    which is why requirements.txt pins the alpaca-py version.
+    """
+    return [s for s in symbols if s in client._handlers[channel]]
+
+
+def has_subscriptions(client) -> bool:
+    """
+    Return True if the client has at least one data handler.
+
+    alpaca-py's _run_forever() spins on asyncio.sleep(0) at 100% CPU until a
+    handler exists, so a stream thread must not start before this is True.
+    The check mirrors the SDK's own condition.
+    """
+    return any(
+        handlers
+        for channel, handlers in client._handlers.items()
+        if channel not in ("cancelErrors", "corrections")
+    )
+
+
 def update_sub(client, new_symbols, old_symbols):
     # update the subscriptions to the new symbols
-    client.unsubscribe_bars(*old_symbols)
+    client.unsubscribe_bars(*_subscribed(client, "bars", old_symbols))
     client.subscribe_bars(bar_data_handler, *new_symbols)
 
     # update the corrected subscriptions to the new symbols
-    client.unsubscribe_updated_bars(*old_symbols)
+    client.unsubscribe_updated_bars(*_subscribed(client, "updatedBars", old_symbols))
     client.subscribe_updated_bars(updatebar_data_handler, *new_symbols)
 
 
@@ -145,8 +174,10 @@ async def _refresh_symbols_loop(wss_client, symbols_to_track, lookup, name, kind
     """
     Re-read the symbol list every CHECK_FREQUENCY seconds and re-subscribe on change.
 
-    lookup is a synchronous database call, so it runs in a worker thread to keep
-    the event loop free. A failed lookup is logged and the current list is kept.
+    lookup and update_sub() are synchronous, so both run in a worker thread to keep
+    the event loop free. update_sub() can block until Alpaca's thread answers, so it
+    also has a timeout. A failed lookup or update_sub() is logged and the current
+    list is kept, so the next cycle retries.
     name is the log prefix, and kind ('stocks' or 'crypto') appears in messages.
     """
     current_to_track = symbols_to_track
@@ -168,7 +199,17 @@ async def _refresh_symbols_loop(wss_client, symbols_to_track, lookup, name, kind
         if sorted(current_to_track) != sorted(new_to_track):
             logger.info(f"{name}: Updating {kind} to track...now tracking {new_to_track}")
             old_symbols = set(current_to_track)
-            update_sub(wss_client, new_to_track, old_symbols)
+            try:
+                await asyncio.wait_for(
+                    asyncio.to_thread(update_sub, wss_client, new_to_track, old_symbols),
+                    UPDATE_SUB_TIMEOUT_SEC,
+                )
+            except Exception:
+                logger.exception(
+                    f"{name}: Failed to update {kind} subscriptions; "
+                    f"keeping current list {current_to_track}"
+                )
+                continue
             current_to_track = new_to_track
         else:
             logger.info(f"{name}: No changes to {kind} to track")
@@ -215,10 +256,20 @@ async def stop_stream(wss_client: DataStream, stream_thread: asyncio.Task, clien
 
 
 async def run_crypto_stream(wss_client: DataStream | None):
-    """Run the crypto client until its stream ends or this task is cancelled."""
+    """
+    Run the crypto client until its stream ends or this task is cancelled.
+
+    The stream thread starts only once the client has symbols, because the SDK
+    busy-waits without them. If the thread ends without a cancellation, this
+    raises RuntimeError. The TaskGroup in sub_bars() then stops the other tasks,
+    and the process exits non-zero so Docker's restart policy starts a fresh one.
+    """
     if wss_client is None:
-        logger.error("Error: WebSocket client is None. Exiting run_crypto_stream.")
-        return
+        raise RuntimeError("crypto WebSocket client is None")
+    if not has_subscriptions(wss_client):
+        logger.info("No crypto symbols to track. Waiting before starting the crypto stream.")
+        while not has_subscriptions(wss_client):
+            await asyncio.sleep(SYMBOL_WAIT_SEC)
     stream_thread = start_stream_thread(wss_client, "crypto")
     try:
         # shield() keeps a cancellation from cancelling stream_thread itself,
@@ -227,6 +278,7 @@ async def run_crypto_stream(wss_client: DataStream | None):
     finally:
         if not stream_thread.done():
             await stop_stream(wss_client, stream_thread, "crypto")
+    raise RuntimeError("crypto stream ended unexpectedly")
 
 
 async def start_stop_stock_stream(wss_client: DataStream | None, exit_off_hours: bool = True):
@@ -243,8 +295,11 @@ async def start_stop_stock_stream(wss_client: DataStream | None, exit_off_hours:
         while True:
             if is_trading_hours():
                 if stream_thread is None or stream_thread.done():
-                    logger.info("Starting the stock stream...")
-                    stream_thread = start_stream_thread(wss_client, "stock")
+                    if has_subscriptions(wss_client):
+                        logger.info("Starting the stock stream...")
+                        stream_thread = start_stream_thread(wss_client, "stock")
+                    else:
+                        logger.info("No stock symbols to track. Not starting the stock stream.")
             else:
                 if stream_thread is not None and not stream_thread.done():
                     str_tmp = "temporarily" if not exit_off_hours else ""
